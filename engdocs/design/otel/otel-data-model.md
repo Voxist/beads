@@ -1,6 +1,6 @@
 # OpenTelemetry Data Model
 
-Last reviewed: 2026-11-07
+Last reviewed: 2026-11-17
 
 Freshness source: `internal/telemetry/`, `internal/storage/dolt/store.go`,
 `internal/compact/haiku.go`, `cmd/bd/find_duplicates.go`, and hook execution
@@ -10,12 +10,14 @@ also covers).
 
 Complete schema of all telemetry events emitted by Beads. Each event consists of:
 
-1. **Span** (→ stdout/console only, when `OTEL_TRACES_EXPORTER=console`; the legacy `BD_OTEL_STDOUT=true` translates to that — no remote/OTLP trace backend is wired) with full structured attributes
+1. **Span** (→ console (stderr) only, when `OTEL_TRACES_EXPORTER=console`; the legacy `BD_OTEL_STDOUT=true` translates to that — no remote/OTLP trace backend is wired) with full structured attributes
 2. **Metric counter/histogram/gauge** (→ an OTLP HTTP receiver such as VictoriaMetrics, only when `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_METRICS_EXPORTER` selects `otlp`, its default; and/or the console when it selects `console`) for aggregation. There is no default endpoint: with no endpoint configured, metrics are not exported
 
 Telemetry is hard opt-in: nothing is emitted unless `BD_OTEL_ENABLED=true` is set (a legacy `BD_OTEL_*` variable also activates it); standard `OTEL_*` variables on their own do not.
 
 All command spans automatically carry `bd.command`, `bd.version`, `bd.args` from startup context; `bd.actor` is added after actor resolution.
+
+**No issue content in any span (#8505).** Span attributes and events carry identifiers (issue ids, actors, issue types, config and slot keys, provenance refs, branch and remote names, the hook path), SQL text with its `?` placeholders, counts and durations, never issue content: no title, description, notes, label, comment, reason, search text, commit message or hook output. Some identifiers repeat what the user typed (an issue id, an `--actor` value, a `bd kv set` key, a provenance ref, a branch name); `bd.args` never carries an argument or a flag value. `TestEmbeddedTelemetryExportCarriesNoIssueContent` (`cmd/bd/telemetry_export_e2e_test.go`) runs a representative set of content-bearing verbs with the console exporters and fails on any marker in the export. Error messages are the exception: a failed span records the error text (`exception.message`, status description), which can quote the input that failed.
 
 ---
 
@@ -77,7 +79,7 @@ The outermost grouping: the OTel **resource** attached to every span and metric,
 
 No `os.*` detector is installed.
 
-**No command line on the resource (fixed in #8222).** The resource is attached to every metric export and span, so it never carries `process.command_args` (the raw, unscrubbed `os.Args`, which can hold the secret-flag values and DSN userinfo that `scrubArgsForTelemetry` removes from `bd.args`, §2), `process.executable.path` or `process.owner`. `resource.WithProcess()` would add all three, so `buildResource` names its process detectors instead; `TestBuildResource_NeverCarriesCommandLine` pins this.
+**No command line on the resource (fixed in #8222).** The resource is attached to every metric export and span, so it never carries `process.command_args` (the raw `os.Args`, which can hold credentials, issue titles and search text; `bd.args` carries only the command path and flag names, §2), `process.executable.path` or `process.owner`. `resource.WithProcess()` would add all three, so `buildResource` names its process detectors instead; `TestBuildResource_NeverCarriesCommandLine` pins this.
 
 ### 1.2 Command
 
@@ -87,7 +89,7 @@ Each `bd` command execution generates a span with full context.
 |---|---|---|
 | `bd.command` | string | Subcommand name (`create`, `list`, `show`, etc.) |
 | `bd.version` | string | Current bd version string |
-| `bd.args` | string | Full argument list |
+| `bd.args` | string | Command path and the names of the flags set (no values, §2) |
 | `bd.actor` | string | Actor identity — set after actor resolution (may lag span start) |
 
 ---
@@ -102,7 +104,7 @@ Emitted once per `bd` subcommand execution. Anchors all subsequent events for th
 |---|---|---|
 | `bd.command` | string | Subcommand name |
 | `bd.version` | string | bd version |
-| `bd.args` | string | Full arguments passed to command, scrubbed via `scrubArgsForTelemetry` (secret-flag values and DSN userinfo redacted). The resource carries no command line (§1.1) |
+| `bd.args` | string | The command path below the root, then the long name of every flag set on the command line, sorted: `bd create "title" -d "text" -q` records `create --description --quiet`. Built by `commandTelemetryArgs` from the command cobra parsed, not from `os.Args`, so no positional argument or flag value (title, description, notes, label, comment, search text, credential) appears, and a value shaped like a flag is not read as one (#8505). The resource carries no command line (§1.1) |
 | `bd.actor` | string | Actor identity (set after actor resolution) |
 
 ---
@@ -111,7 +113,7 @@ Emitted once per `bd` subcommand execution. Anchors all subsequent events for th
 
 `telemetry.WrapStorage` (`InstrumentedStorage`) instruments the methods of the core storage interface and every issueops role accessor: it emits `storage.<Method>` spans and, through the role decorators in `internal/telemetry/`, `storage.<Role>.<Method>` spans (e.g. `storage.IssueReader.Ready`, `storage.ReadyClaimer.ClaimNext`, `storage.Sweeper.Sweep`). The `DoltStorage` capability sub-interfaces (version control, history, sync, and so on) pass through unwrapped; they are covered by the `dolt.*` spans in §4 instead. The tables below are representative examples; the complete list is the inventory at the end of this section.
 
-**Metric labels.** `InstrumentedStorage.op` puts `db.operation` plus the method's start attributes on the span and on the `bd.storage.operations` counter. `InstrumentedStorage.done` records `bd.storage.operation.duration` and `bd.storage.errors` with only the attributes each method passes to `done` itself, **never** `db.operation`. Most methods pass their start attributes again, but not all: of the 125 storage span names (77 direct, 48 role), 48 direct operations pass their start attributes to `done`, and the other 29 direct operations plus all 48 role operations (77 of 125) pass none and record those two instruments with no attributes at all. Twelve of those 29 do have start attributes that reach only the span and the counter: `RunInTransaction`, `RunInIssueLifecycleTransaction`, `CountDependencies`, `CountDependents`, `CountIssueComments`, `CountEvents`, `MergeSlotAcquire`, `MergeSlotRelease`, `SlotSet`, `SlotGet`, `SlotClear` and `MergeMetadata` (for example `db.commit_msg` on `RunInTransaction`, `internal/telemetry/storage.go:674-676`). (`AddDependencyWithOptions` and `RemoveDependencyWithOptions` reuse the `AddDependency` / `RemoveDependency` names, so 79 methods emit the 77 direct names.) Start attributes such as `bd.issue.id`, `bd.actor`, `bd.query` and `db.commit_msg` are per-request values, so the series they produce are high-cardinality. Result attributes set later on the span (`bd.result.count`, etc.) are never metric labels.
+**Metric labels.** The span carries `db.operation` plus the method's request attributes (`bd.issue.id`, `bd.actor`, `bd.issue.type`, `bd.config.key`, ...). Content is never a request attribute: the search text (`bd.query`), label names (`bd.label`, `bd.label.old`, `bd.label.new`) and commit messages (`db.commit_msg`, which can quote a `bd batch -m` message or a propagated label) were dropped from the spans in #8505, and `TestStorageSpansCarryNoIssueContent` pins it. The three `bd.storage.*` metrics (`operations`, `operation.duration`, `errors`) carry `db.operation` and nothing else (`InstrumentedStorage.op` / `done`). Request attributes are per-request values: as metric labels they would make one series per value, run into the SDK's per-metric cardinality limit (2000 attribute sets, the rest folded into `otel.metric.overflow`) and send issue ids, actor names and config keys to the metrics receiver. Result attributes set later on the span (`bd.result.count`, etc.) are not metric labels either. The attribute tables below describe the spans.
 
 ### `storage.CreateIssue`
 
@@ -150,8 +152,9 @@ Emitted when searching for issues.
 | Attribute | Type | Description |
 |---|---|---|
 | `db.operation` | string | `"SearchIssues"` |
-| `bd.query` | string | Search query string |
 | `bd.result.count` | int | Number of results returned |
+
+The search text is not recorded (it was `bd.query` before #8505). `SearchIssuesWithCounts`, `SearchIssueIDs` and `SearchIssueSummaries` carry the same two, each with its own `db.operation`.
 
 ### `storage.GetReadyWork`
 
@@ -178,7 +181,12 @@ Emitted when executing a transaction.
 | Attribute | Type | Description |
 |---|---|---|
 | `db.operation` | string | `"RunInTransaction"` |
-| `db.commit_msg` | string | Commit message |
+
+`storage.RunInIssueLifecycleTransaction` carries the same attribute. Neither records the commit message, which can quote user content (`bd batch -m <message>`, the label in `bd label propagate`); it was `db.commit_msg` before #8505.
+
+### `storage.GetStatistics`
+
+Besides its span, a successful call records the `bd.issue.count` gauge once per status (`status` = `open`, `in_progress`, `closed`, `deferred`). This is the only place the gauge is recorded.
 
 `storage.RunInIssueLifecycleTransaction` carries the same two attributes.
 
@@ -221,6 +229,8 @@ SlotClear SlotGet SlotSet UnclaimIssue UnclaimIssueIfAssignee UpdateIssue
 UpdateIssueChecked UpdateIssueType
 ```
 
+`AddDependencyWithOptions` and `RemoveDependencyWithOptions` reuse the `AddDependency` / `RemoveDependency` names, so 79 methods emit the 77 direct names.
+
 **Issueops role operations** — `storage.<Role>.<Method>`, emitted when a caller
 goes through the guarded issueops surface instead of calling storage directly
 (48 spans):
@@ -254,9 +264,8 @@ The two families do **not** double-count. The role decorators wrap the
 before wrapping), so one logical operation through the issueops front door emits
 its role span only — not a second `storage.<Method>` span beneath it. A create
 via issueops is one `storage.IssueOperations.Create`; a create via direct
-storage is one `storage.CreateIssue`. Operation counts are therefore comparable
-across both paths (per `db.operation`); durations are not separable by
-operation (see *Metric labels* above).
+storage is one `storage.CreateIssue`. Operation counts, durations and errors
+are therefore comparable across both paths, per `db.operation`.
 
 ---
 
@@ -293,7 +302,7 @@ Emitted for single-row queries via `queryRowContext()`.
 
 ### `dolt.commit`
 
-Emitted for DOLT_COMMIT operations. Carries only the shared `doltSpanAttrs()` (see the note at the top of this section) — the commit message no longer appears on this span. It survives only as `db.commit_msg` on the `storage.RunInTransaction` / `storage.RunInIssueLifecycleTransaction` spans (`internal/telemetry/storage.go:674,682`).
+Emitted for DOLT_COMMIT operations. Carries only the shared `doltSpanAttrs()` (see the note at the top of this section). No span carries the commit message (§3, #8505).
 
 ### `dolt.push`
 
@@ -306,7 +315,7 @@ Emitted for DOLT_PUSH operations. The span name is `dolt.push`, or `dolt.force_p
 
 ### `dolt.pull`
 
-Emitted for DOLT_PULL operations.
+Emitted for pull operations: a fetch of the remote branch, then a `DOLT_MERGE` of its tracking ref. bd never runs `DOLT_PULL`, whose merge message records the remote URL (bd-e2q8zs).
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -384,8 +393,10 @@ Emitted for hook execution, as a root span (hooks run asynchronously, so the spa
 | `bd.issue_id` | string | ID of triggering issue |
 
 Stdout/stderr are added as span **events** (not attributes), each only when non-empty:
-- `hook.stdout` event: `output` (string, truncated to 1024 bytes), `bytes` (int, original size)
-- `hook.stderr` event: `output` (string, truncated to 1024 bytes), `bytes` (int, original size)
+- `hook.stdout` event: `bytes` (int, how much the script wrote to stdout)
+- `hook.stderr` event: `bytes` (int, how much the script wrote to stderr)
+
+The output text is not recorded: a hook receives the issue as JSON on stdin and often echoes or logs it (#8505; it was the `output` attribute, truncated to 1024 bytes, before).
 
 ---
 
@@ -430,9 +441,9 @@ Emitted by the external-tracker sync engine (`internal/tracker/engine.go`, used 
 
 | Metric (code name) | Type | Unit | Labels | Status |
 |--------|------|------|--------|--------|
-| `bd.storage.operations` | Counter | — | `db.operation` + method start attributes | ✅ Implemented |
-| `bd.storage.operation.duration` | Histogram | `ms` | only what the method passes to `done` (start attributes on 48 direct operations, none elsewhere); never `db.operation` (§3) | ✅ Implemented |
-| `bd.storage.errors` | Counter | — | only what the method passes to `done` (start attributes on 48 direct operations, none elsewhere); never `db.operation` (§3) | ✅ Implemented |
+| `bd.storage.operations` | Counter | — | `db.operation` only | ✅ Implemented |
+| `bd.storage.operation.duration` | Histogram | `ms` | `db.operation` only | ✅ Implemented |
+| `bd.storage.errors` | Counter | — | `db.operation` only | ✅ Implemented |
 | `bd.issue.count` | Gauge | — | `status` | ✅ Implemented (recorded on `GetStatistics`) |
 | `bd.db.retry_count` | Counter | `{retry}` | — | ✅ Implemented |
 | `bd.db.lock_wait_ms` | Histogram | `ms` | — | 🔲 Registered, not recorded |
@@ -455,6 +466,10 @@ Emitted by the external-tracker sync engine (`internal/tracker/engine.go`, used 
 | `bd.ai.input_tokens` | Counter | `{token}` | `bd.ai.model` | ✅ Implemented (compact only) |
 | `bd.ai.output_tokens` | Counter | `{token}` | `bd.ai.model` | ✅ Implemented (compact only) |
 | `bd.ai.request.duration` | Histogram | `ms` | `bd.ai.model` | ✅ Implemented (compact only) |
+
+The `bd.storage.*` metrics carry `db.operation` only, never the span's request attributes (§3; pinned by `TestStorageMetricsCarryOnlyTheOperation`).
+
+The four `bd.db.pool_*` gauges are registered once per process (`poolSet` in `internal/storage/dolt/store.go`): a store's pool joins the set on open and leaves it in `Close`. With stores open they report the sum over the open pools; with none open, the pools closed since the last open, at their stats when they closed, so a short command, which closes its store before `telemetry.Shutdown` exports, still reports its pool. Pinned by `TestPoolGaugesReportEveryOpenStore` and `TestRegisterPoolGaugesTracksEachStoreUntilClose`. Duration histograms and `*_ms` attributes are fractional milliseconds (`telemetry.Milliseconds`).
 
 ---
 
@@ -513,11 +528,10 @@ Every metric name, span name, and attribute listed in this document is backed by
 
 | Span name | Attributes | Source |
 |-----------|-----------|--------|
-| `bd.command.<name>` | `bd.command`, `bd.version`, `bd.args` (scrubbed) | built in `cmd/bd/command_telemetry.go` (`startCommandSpan`/`commandSpanAttrs`), called from `cmd/bd/main.go:1425` |
+| `bd.command.<name>` | `bd.command`, `bd.version`, `bd.args` (command path and flag names) | built in `cmd/bd/command_telemetry.go` (`startCommandSpan`/`commandSpanAttrs`/`commandTelemetryArgs`), called from `cmd/bd/main.go:1425` |
 | `bd.command.<name>` | `bd.actor` (added later) | `cmd/bd/main.go:1988` |
 | *(resource)* | `service.name`, `service.version`, `host.name`, `process.pid` / `.executable.name` / `.runtime.*`, `OTEL_RESOURCE_ATTRIBUTES` | `internal/telemetry/telemetry.go:147-161` (`buildResource`) |
 | `storage.<op>` / `storage.<Role>.<Method>` (all methods) | `db.operation` + method-specific attrs | `internal/telemetry/storage.go:76-84` (role decorators throughout `internal/telemetry/`) |
-| `storage.RunInTransaction` / `storage.RunInIssueLifecycleTransaction` | `db.commit_msg` | `internal/telemetry/storage.go:674,682` |
 | `dolt.query` | `db.operation="query"`, `db.statement` + `doltSpanAttrs()` | `store.go:1725` |
 | `dolt.exec` | `db.operation="exec"`, `db.statement` + `doltSpanAttrs()` | `store.go:1616` |
 | `dolt.query_row` | `db.operation="query_row"`, `db.statement` + `doltSpanAttrs()` | `store.go:1754` |
@@ -530,7 +544,7 @@ Every metric name, span name, and attribute listed in this document is backed by
 | `dolt.branch` | `dolt.branch` | `store.go:6287-6290` |
 | `dolt.checkout` | `dolt.branch` | `store.go:6304-6307` |
 | `hook.exec` | `hook.event`, `hook.path`, `bd.issue_id` | `internal/hooks/hooks_unix.go:31`, `hooks_windows.go:30`, `hooks_wasm.go:20` |
-| `hook.exec` events | `hook.stdout` / `hook.stderr` with `output`, `bytes` | `internal/hooks/hooks_otel.go:14, 20`; truncation `hooks.go:172` |
+| `hook.exec` events | `hook.stdout` / `hook.stderr` with `bytes` only | `internal/hooks/hooks_otel.go` (`addHookOutputEvents`) |
 | `anthropic.messages.new` | `bd.ai.model`, `bd.ai.operation` | `haiku.go:161-166` |
 | `anthropic.messages.new` | `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.attempts` | `haiku.go:199-203` |
 | `anthropic.messages.new` | `bd.ai.batch_size`; `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.duration_ms` (find_duplicates) | `cmd/bd/find_duplicates.go:498-502`; `find_duplicates.go:520-524` |

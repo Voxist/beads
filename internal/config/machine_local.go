@@ -334,7 +334,8 @@ func yamlValueInContent(content, key string) (string, bool) {
 	if strings.TrimSpace(content) == "" {
 		return "", false
 	}
-	return yamlValueFromBytes([]byte(content), key)
+	value, present, _ := YamlValueFromBytes([]byte(content), key)
+	return value, present
 }
 
 // SetMachineLocalYamlConfig writes key to the machine-local sidecar beside the

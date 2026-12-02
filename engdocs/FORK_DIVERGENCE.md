@@ -682,17 +682,20 @@ Recurring conflicts, roughly in descending pain:
    the strict branch. Keep the relaxation until the fork's macOS runner image
    unzips symlinks again.
 
-Cherry-picks already present after the 2026-11-09 resync (#78), so the next
-resync treats them as landed: upstream #8222 (3a068dbef, ee3fc4e5d) and
-#8221 (bc07541c6, 318da2de0, which also re-added 7 fork naming-table rows to
-`engdocs/design/otel/otel-data-model.md`).
-
-Cherry-picked after that resync and since merged upstream, so the next
-resync also treats it as landed: #8349 (upstream 9d4ebf42f, fork e153be1cf
-via Voxist/beads#80), the `klauspost/compress` v1.20.2 bump. Its
-`default.nix` `vendorHash` differs from upstream's because the fork's
-`go.mod` has more direct dependencies; on a resync keep the hash Nix
-computes for the merged `go.mod`, not either side's.
+The 2026-12-02 resync (upstream c9d5848a9) reconciled the three cherry-picks
+that had landed upstream: #8222 (3a068dbef, fork ee3fc4e5d), #8221
+(bc07541c6, fork 318da2de0) and #8349 (9d4ebf42f, fork e153be1cf via
+Voxist/beads#80, the `klauspost/compress` v1.20.2 bump). Every hunk they
+touched takes upstream's later text, with one exception: the 7 fork rows in
+`engdocs/design/otel/otel-data-model.md`'s metric naming table
+(`bd.db.serialization_errors`, `bd.write_retries_total`,
+`bd.db.conn_acquire_ms` and the four `bd.db.pool_*`). Upstream emits those
+metrics but its table does not list them, so the rows stay. `default.nix`'s
+`vendorHash` differs from upstream's because the fork's `go.mod` has more
+direct dependencies; on a resync keep the hash computed for the merged
+`go.mod`, not either side's. At this resync the merged module set equals fork
+main's (upstream's only `go.mod` change was `toolchain go1.27.4`), so the hash
+did not change.
 
 Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cherry-pick -x`, test-only), which fixes the second-boundary race in
