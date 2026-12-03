@@ -514,8 +514,9 @@ failure, for two different reasons:
   under every Bazel run, rbe-west included, so upstream's census cannot list
   them. The first is the child half of a re-exec test and only runs as a
   subprocess. The second needs the real source tree (its skip says so); under
-  Bazel it never runs, and the fork's only lane that runs it is `main.yml`'s
-  macOS `go test ./...` on pushes to main, not on PRs.
+  Bazel it never runs, and it runs in no fork CI lane: `main.yml`'s macOS
+  `go test ./...` would run it, but that job only runs on
+  `gastownhall/beads`. A pre-existing gap, tracked as vp-tzyhw.
 
 The five lanes the fork runs (embedded, dolt-server, proxied, server-storage,
 cmd-dolt) set `SKIP_CENSUS_REPORT_ONLY` to
