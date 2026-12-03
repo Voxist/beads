@@ -1,6 +1,6 @@
 # Fork divergence: Voxist/beads vs upstream
 
-This fork tracks upstream `gastownhall/beads` (formerly `steveyegge/beads`) and
+This fork tracks upstream `gastownhall/beads` (the project's home since it left its original org) and
 carries a set of local changes. This document records **what diverges, why, and
 whether it is ever expected to converge**, so a resync does not have to
 re-derive that judgement from `git log`.
