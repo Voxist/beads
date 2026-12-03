@@ -188,12 +188,6 @@ Emitted when executing a transaction.
 
 Besides its span, a successful call records the `bd.issue.count` gauge once per status (`status` = `open`, `in_progress`, `closed`, `deferred`). This is the only place the gauge is recorded.
 
-`storage.RunInIssueLifecycleTransaction` carries the same two attributes.
-
-### `storage.GetStatistics`
-
-Besides its span, a successful call records the `bd.issue.count` gauge once per status (`status` = `open`, `in_progress`, `closed`, `deferred`). This is the only place the gauge is recorded.
-
 ### Naming rule and complete inventory
 
 Every storage span is named `storage.` + the operation name, and carries that

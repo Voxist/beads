@@ -502,22 +502,35 @@ The same override reaches upstream's runtime skip census
 (`tools/bazel/skip_census.txt`, arrived with the 2026-12-02 resync). The
 census is calibrated on rbe-west, and upstream makes it report-only wherever
 a lane executes on the runner, testing `enabled != 'true'` as the sign of
-that. In the fork's local/true that sign is wrong, so the first fork run
-failed three lanes on runner-only differences, none a test failure:
-`TestCAFileHygieneRefusesGroupWritableFile` skips on rbe-west but runs here,
-and `TestRequireDeclaredTestServerChild` and
-`TestNoLiteralWriterWritesAMachineLocalKey` skip here but not there. The
-five lanes the fork runs (embedded, dolt-server, proxied, server-storage,
+that. In the fork's local/true that sign is wrong, so the census gated the
+fork's runner lanes. The first fork run failed three lanes with no test
+failure, for two different reasons:
+
+- `TestCAFileHygieneRefusesGroupWritableFile` (upstream's test) skips on
+  rbe-west and is listed, but runs and passes on a GitHub-hosted runner: a
+  runner difference, the case upstream's report-only rule exists for.
+- `TestRequireDeclaredTestServerChild` and
+  `TestNoLiteralWriterWritesAMachineLocalKey` are fork-only tests that skip
+  under every Bazel run, rbe-west included, so upstream's census cannot list
+  them. The first is the child half of a re-exec test and only runs as a
+  subprocess. The second needs the real source tree (its skip says so); under
+  Bazel it never runs, and the fork's only lane that runs it is `main.yml`'s
+  macOS `go test ./...` on pushes to main, not on PRs.
+
+The five lanes the fork runs (embedded, dolt-server, proxied, server-storage,
 cmd-dolt) set `SKIP_CENSUS_REPORT_ONLY` to
 `(enabled != 'true' || mode == 'local')`, so the census reports there and
-gates only on rbe-west, as upstream intends. Each lane's
-`check_testcases.py` still fails a shard that ran no tests.
+gates only on rbe-west, as upstream intends. Since dolt-race and dolt-int run
+only in mode remote, the census gates no lane the fork's own CI runs; each
+lane's `check_testcases.py` still fails a shard that ran no tests.
 `TestSkipCensusRunsInEveryDoltTierLane` knows the local/true state
 (`bazelRBEModeStates`) and pins the switch in all five;
-`TestBazelDoltRaceIsGated` compares dolt-race's census step (rbe-west
-only, so it gates) with bazel-proxied's minus the switch. Do not "fix" a
-census failure on fork CI by editing `skip_census.txt`: the file is
-upstream's and describes rbe-west.
+`TestBazelDoltRaceIsGated` compares dolt-race's census step (rbe-west only,
+so it gates) with bazel-proxied's minus the switch. A census line for a
+runner difference does not belong in `skip_census.txt`, which describes
+rbe-west. A fork-only test that skips under every Bazel run may get a
+fork line there (class `other`), kept sorted, if the census is ever made to
+gate in mode local.
 
 ## The wisps plane rule — resolved into an additive flag
 
@@ -694,7 +707,14 @@ Recurring conflicts, roughly in descending pain:
 7. `engdocs/SERVE_RUNBOOK.md` — the fork re-reviewed this upstream doc
    (7778764e4) for doc freshness, so it conflicts when upstream re-reviews it.
    Take upstream's version, then re-apply any fork-specific correction that is
-   still valid.
+   still valid. At the 2026-12-02 resync, upstream's own re-review
+   (gastownhall/beads#8326) was taken and the fork's corrections that still
+   match the code were kept on top, about 40 lines: the keepalive probe count
+   (Go's listener default since 1.23 sets idle 15s, interval 15s and count 9,
+   so "leaves the probe count at the system's" is wrong), the stream's
+   heartbeat and proxy idle-timeout note, journal auto-prune, large-apply
+   serialization, `Cache-Control: no-store`, and the exact startup refusal
+   strings. The result is a deliberate mix, not upstream's text.
 8. `scripts/bazel_autofix_push_test.go` — `TestAutofixWorkflowDownloadStep` is
    relaxed fork-only (f227a4821). The GitHub `macos-latest` image 20261102
    (macOS 26.7.2) has an unzip that refuses to create the symlink entry;

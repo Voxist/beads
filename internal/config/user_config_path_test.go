@@ -729,6 +729,12 @@ func TestYamlValueFromBytes(t *testing.T) {
 	}{
 		{name: "nested", data: "metrics:\n  disabled: true\n", key: "metrics.disabled", want: "true", present: true},
 		{name: "flat wins", data: "metrics.disabled: false\nmetrics:\n  disabled: true\n", key: "metrics.disabled", want: "false", present: true},
+		// FORK (Voxist/beads): a flat key without a usable scalar must not hide
+		// the nested value (dolt.auto-start: with no value over a nested false).
+		{name: "flat null falls through", data: "dolt.auto-start:\ndolt:\n  auto-start: false\n", key: "dolt.auto-start", want: "false", present: true},
+		{name: "flat map falls through", data: "dolt.auto-start:\n  x: 1\ndolt:\n  auto-start: false\n", key: "dolt.auto-start", want: "false", present: true},
+		{name: "flat list falls through", data: "dolt.auto-start: [a]\ndolt:\n  auto-start: false\n", key: "dolt.auto-start", want: "false", present: true},
+		{name: "flat null, no nested", data: "dolt.auto-start:\n", key: "dolt.auto-start"},
 		{name: "absent", data: "actor: a\n", key: "metrics.disabled"},
 		{name: "null", data: "metrics:\n  disabled:\n", key: "metrics.disabled"},
 		{name: "empty", data: "", key: "metrics.disabled"},

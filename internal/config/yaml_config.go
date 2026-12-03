@@ -624,8 +624,12 @@ func readYamlValueAtPath(path, key string) (string, bool) {
 
 // YamlValueFromBytes decodes one dotted key from config.yaml content the way
 // bd's user-global reader (GetUserYamlConfig, MetricsDisabledByUserConfig)
-// does: the flat dotted form ("metrics.disabled: true") wins over the nested
-// form, a null reads as absent, and a non-string scalar is formatted with %v.
+// does: a flat dotted key ("metrics.disabled: true") with a usable scalar wins
+// over the nested form, a null reads as absent, and a non-string scalar is
+// formatted with %v. FORK (Voxist/beads): a flat key whose value is null, a map
+// or a list does not end the search; the nested form is read instead (see the
+// comment in the body, and TestYamlValueFromBytes's "flat ... falls through"
+// cases).
 // err is non-nil only when data is not a YAML mapping; the file reader treats
 // that as absent, and a caller that must tell the two apart (the GH#8113
 // macOS carry-over) can.
