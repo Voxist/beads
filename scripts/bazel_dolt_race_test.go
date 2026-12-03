@@ -426,8 +426,13 @@ func TestBazelDoltRaceIsGated(t *testing.T) {
 		m := workflow.job(t, member)
 		for _, name := range steps {
 			want, got := m.step(t, name), job.step(t, name)
-			if strings.TrimSpace(got.Run) != strings.TrimSpace(want.Run) || got.If != want.If {
-				t.Errorf("%s step %q = (if %q) %q, want %s's (if %q) %q", bazelDoltRaceJobName, name, got.If, got.Run, member, want.If, want.Run)
+			// FORK (Voxist/beads): bazel-proxied runs in the fork's mode
+			// local, so its census step carries the report-only switch
+			// (TestSkipCensusRunsInEveryDoltTierLane pins it); dolt-race runs
+			// on rbe-west only and gates. Compare without the switch.
+			wantRun := strings.TrimSuffix(strings.TrimSpace(want.Run), " "+bazelSkipCensusReportArg)
+			if strings.TrimSpace(got.Run) != wantRun || got.If != want.If {
+				t.Errorf("%s step %q = (if %q) %q, want %s's (if %q) %q", bazelDoltRaceJobName, name, got.If, got.Run, member, want.If, wantRun)
 			}
 		}
 	}

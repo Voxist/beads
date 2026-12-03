@@ -1743,9 +1743,17 @@ jobs:
       # tools/bazel/skip_census.txt does not list, or on a census line whose
       # test now runs (shrink-only: unparking a case deletes its line). Every
       # Dolt-tier lane passes it (scripts TestSkipCensusRunsInEveryDoltTierLane).
+      # FORK (Voxist/beads): the census is calibrated on rbe-west, and upstream
+      # makes it report-only wherever a lane executes on the runner (enabled
+      # false). The fork's own CI runs this lane on a GitHub-hosted runner in
+      # mode local with enabled true (the rbe job), so mode local is
+      # report-only too; without it the runner's own skips (and a test that
+      # skips on rbe-west but runs here) fail the lane.
       - name: Every target and shard ran tests
         if: ${{ always() && steps.test.outcome != 'skipped' }}
-        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt
+        env:
+          SKIP_CENSUS_REPORT_ONLY: ${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}
+        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt ${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}
 
       # This lane is the tier's only pre-merge run. The shard scripts discover tests from source, but each
       # Bazel binary holds only its target's srcs: a listed test the binary
@@ -2216,10 +2224,11 @@ jobs:
       # runner, whose docker, filesystem and git config change which tests
       # skip, so the census only reports there; it fails the lane where the
       # lane executes on rbe-west (modes fork-ro and fork-rw).
+      # FORK (Voxist/beads): report-only in mode local too, as in bazel-embedded.
       - name: Every target and shard ran tests
         if: ${{ always() && steps.test.outcome != 'skipped' }}
         env:
-          SKIP_CENSUS_REPORT_ONLY: ${{ needs.rbe.outputs.enabled != 'true' && 'true' || '' }}
+          SKIP_CENSUS_REPORT_ONLY: ${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}
         run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt ${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}
 
       - name: Upload test logs
@@ -2477,9 +2486,12 @@ jobs:
           exit "$rc"
 
       # As in bazel-embedded.
+      # FORK (Voxist/beads): report-only in mode local too, as in bazel-embedded.
       - name: Every target and shard ran tests
         if: ${{ always() && steps.test.outcome != 'skipped' }}
-        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt
+        env:
+          SKIP_CENSUS_REPORT_ONLY: ${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}
+        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt ${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}
 
       # This lane is the tier's only pre-merge run: as in bazel-embedded, every Bazel shard must run
       # exactly the tests its shard script lists, and not only skips.
@@ -2926,9 +2938,12 @@ jobs:
           exit "$rc"
 
       # As in bazel-embedded.
+      # FORK (Voxist/beads): report-only in mode local too, as in bazel-embedded.
       - name: Every target and shard ran tests
         if: ${{ always() && steps.test.outcome != 'skipped' }}
-        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt
+        env:
+          SKIP_CENSUS_REPORT_ONLY: ${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}
+        run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt ${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}
 
       # This lane is the tier's only pre-merge run: as in bazel-embedded, every full-suite shard must run
       # exactly the tests its shard script lists, and neither it nor the
@@ -3148,10 +3163,11 @@ jobs:
       # shards run each exactly once), and skipped only what the census
       # lists: report-only in mode cache, which executes on this runner (see
       # bazel-doltserver's step).
+      # FORK (Voxist/beads): report-only in mode local too, as in bazel-embedded.
       - name: Every target and shard ran tests
         if: ${{ always() && steps.test.outcome != 'skipped' }}
         env:
-          SKIP_CENSUS_REPORT_ONLY: ${{ needs.rbe.outputs.enabled != 'true' && 'true' || '' }}
+          SKIP_CENSUS_REPORT_ONLY: ${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}
         run: python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json" --skip-census tools/bazel/skip_census.txt ${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}
 
       - name: Upload test logs

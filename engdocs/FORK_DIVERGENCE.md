@@ -498,6 +498,27 @@ also run, and a gascity re-pin of `worker-env.txt` would turn every fork PR
 red, for a pin that mode local never uses. Both steps also require
 `mode != 'local'`.
 
+The same override reaches upstream's runtime skip census
+(`tools/bazel/skip_census.txt`, arrived with the 2026-12-02 resync). The
+census is calibrated on rbe-west, and upstream makes it report-only wherever
+a lane executes on the runner, testing `enabled != 'true'` as the sign of
+that. In the fork's local/true that sign is wrong, so the first fork run
+failed three lanes on runner-only differences, none a test failure:
+`TestCAFileHygieneRefusesGroupWritableFile` skips on rbe-west but runs here,
+and `TestRequireDeclaredTestServerChild` and
+`TestNoLiteralWriterWritesAMachineLocalKey` skip here but not there. The
+five lanes the fork runs (embedded, dolt-server, proxied, server-storage,
+cmd-dolt) set `SKIP_CENSUS_REPORT_ONLY` to
+`(enabled != 'true' || mode == 'local')`, so the census reports there and
+gates only on rbe-west, as upstream intends. Each lane's
+`check_testcases.py` still fails a shard that ran no tests.
+`TestSkipCensusRunsInEveryDoltTierLane` knows the local/true state
+(`bazelRBEModeStates`) and pins the switch in all five;
+`TestBazelDoltRaceIsGated` compares dolt-race's census step (rbe-west
+only, so it gates) with bazel-proxied's minus the switch. Do not "fix" a
+census failure on fork CI by editing `skip_census.txt`: the file is
+upstream's and describes rbe-west.
+
 ## The wisps plane rule — resolved into an additive flag
 
 `va-k0e` / `vg-3kn` / `vg-8db`. Closed 2026-08-31. Kept here because the shape of

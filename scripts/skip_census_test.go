@@ -15,8 +15,20 @@ const (
 	bazelSkipCensusArg        = "--skip-census tools/bazel/skip_census.txt"
 	bazelSkipCensusReportArg  = "${SKIP_CENSUS_REPORT_ONLY:+--skip-census-report-only}"
 	bazelSkipCensusReportEnv  = "SKIP_CENSUS_REPORT_ONLY"
-	bazelSkipCensusReportExpr = "${{ needs.rbe.outputs.enabled != 'true' && 'true' || '' }}"
+	bazelSkipCensusReportExpr = "${{ (needs.rbe.outputs.enabled != 'true' || needs.rbe.outputs.mode == 'local') && 'true' || '' }}"
 )
+
+// bazelRBEModeStates: every (mode, enabled) pair the rbe job emits. FORK
+// (Voxist/beads): upstream's pairs (enabled exactly in the rbe-west modes)
+// plus local/true, the fork repository's own CI running the Dolt tiers on a
+// GitHub-hosted runner (see the rbe job in bazel.yml).
+func bazelRBEModeStates() [][2]string {
+	var states [][2]string
+	for _, mode := range bazelRBEModes {
+		states = append(states, [2]string{mode, bazelModeEnabled(mode)})
+	}
+	return append(states, [2]string{"local", "true"})
+}
 
 func TestCheckSkipCensusUnitTests(t *testing.T) {
 	root := sourceRepoRoot(t)
@@ -30,14 +42,15 @@ func TestCheckSkipCensusUnitTests(t *testing.T) {
 
 func bazelJobRunsLocally(t *testing.T, job ciWorkflowJob) bool {
 	t.Helper()
-	for _, mode := range bazelRBEModes {
+	for _, st := range bazelRBEModeStates() {
+		mode, enabled := st[0], st[1]
 		if bazelRemoteModes[mode] {
 			continue
 		}
 		for _, event := range []string{"pull_request", "merge_group", "pull_request_target", "push", "schedule", "workflow_dispatch"} {
 			ctx := map[string]string{
 				"needs.rbe.outputs.mode":    mode,
-				"needs.rbe.outputs.enabled": bazelModeEnabled(mode),
+				"needs.rbe.outputs.enabled": enabled,
 				"github.event_name":         event,
 			}
 			if evalRRCIf(t, job.If, ctx) {
@@ -90,14 +103,15 @@ func TestSkipCensusRunsInEveryDoltTierLane(t *testing.T) {
 				t.Errorf("%s step %q env %s = %q (set %v), want %q only where the job can execute on the runner", name, s.Name, bazelSkipCensusReportEnv, expr, has, bazelSkipCensusReportExpr)
 			}
 			if local {
-				for _, mode := range bazelRBEModes {
-					v, err := evalGHExpr(expr, map[string]string{"needs.rbe.outputs.enabled": bazelModeEnabled(mode)})
+				for _, st := range bazelRBEModeStates() {
+					mode, enabled := st[0], st[1]
+					v, err := evalGHExpr(expr, map[string]string{"needs.rbe.outputs.mode": mode, "needs.rbe.outputs.enabled": enabled})
 					want := ""
 					if !bazelRemoteModes[mode] {
 						want = "true"
 					}
 					if err != nil || v != want {
-						t.Errorf("%s: %s in mode %s = %#v (%v), want %q", name, bazelSkipCensusReportEnv, mode, v, err, want)
+						t.Errorf("%s: %s in mode %s (enabled %s) = %#v (%v), want %q", name, bazelSkipCensusReportEnv, mode, enabled, v, err, want)
 					}
 				}
 			}
