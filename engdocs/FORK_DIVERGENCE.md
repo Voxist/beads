@@ -1,6 +1,6 @@
 # Fork divergence: Voxist/beads vs upstream
 
-This fork tracks upstream `gastownhall/beads` (formerly `steveyegge/beads`) and
+This fork tracks upstream `gastownhall/beads` (the project's home since it left its original org) and
 carries a set of local changes. This document records **what diverges, why, and
 whether it is ever expected to converge**, so a resync does not have to
 re-derive that judgement from `git log`.
@@ -498,6 +498,41 @@ also run, and a gascity re-pin of `worker-env.txt` would turn every fork PR
 red, for a pin that mode local never uses. Both steps also require
 `mode != 'local'`.
 
+The same override reaches upstream's runtime skip census
+(`tools/bazel/skip_census.txt`, arrived with the 2026-12-02 resync). The
+census is calibrated on rbe-west, and upstream makes it report-only wherever
+a lane executes on the runner, testing `enabled != 'true'` as the sign of
+that. In the fork's local/true that sign is wrong, so the census gated the
+fork's runner lanes. The first fork run failed three lanes with no test
+failure, for two different reasons:
+
+- `TestCAFileHygieneRefusesGroupWritableFile` (upstream's test) skips on
+  rbe-west and is listed, but runs and passes on a GitHub-hosted runner: a
+  runner difference, the case upstream's report-only rule exists for.
+- `TestRequireDeclaredTestServerChild` and
+  `TestNoLiteralWriterWritesAMachineLocalKey` are fork-only tests that skip
+  under every Bazel run, rbe-west included, so upstream's census cannot list
+  them. The first is the child half of a re-exec test and only runs as a
+  subprocess. The second needs the real source tree (its skip says so); under
+  Bazel it never runs, and it runs in no fork CI lane: `main.yml`'s macOS
+  `go test ./...` would run it, but that job only runs on
+  `gastownhall/beads`. A pre-existing gap, tracked as vp-tzyhw.
+
+The five lanes the fork runs (embedded, dolt-server, proxied, server-storage,
+cmd-dolt) set `SKIP_CENSUS_REPORT_ONLY` to
+`(enabled != 'true' || mode == 'local')`, so the census reports there and
+gates only on rbe-west, as upstream intends. Since dolt-race and dolt-int run
+only in mode remote, the census gates no lane the fork's own CI runs; each
+lane's `check_testcases.py` still fails a shard that ran no tests.
+`TestSkipCensusRunsInEveryDoltTierLane` knows the local/true state
+(`bazelRBEModeStates`) and pins the switch in all five;
+`TestBazelDoltRaceIsGated` compares dolt-race's census step (rbe-west only,
+so it gates) with bazel-proxied's minus the switch. A census line for a
+runner difference does not belong in `skip_census.txt`, which describes
+rbe-west. A fork-only test that skips under every Bazel run may get a
+fork line there (class `other`), kept sorted, if the census is ever made to
+gate in mode local.
+
 ## The wisps plane rule — resolved into an additive flag
 
 `va-k0e` / `vg-3kn` / `vg-8db`. Closed 2026-08-31. Kept here because the shape of
@@ -673,7 +708,14 @@ Recurring conflicts, roughly in descending pain:
 7. `engdocs/SERVE_RUNBOOK.md` — the fork re-reviewed this upstream doc
    (7778764e4) for doc freshness, so it conflicts when upstream re-reviews it.
    Take upstream's version, then re-apply any fork-specific correction that is
-   still valid.
+   still valid. At the 2026-12-02 resync, upstream's own re-review
+   (gastownhall/beads#8326) was taken and the fork's corrections that still
+   match the code were kept on top, about 40 lines: the keepalive probe count
+   (Go's listener default since 1.23 sets idle 15s, interval 15s and count 9,
+   so "leaves the probe count at the system's" is wrong), the stream's
+   heartbeat and proxy idle-timeout note, journal auto-prune, large-apply
+   serialization, `Cache-Control: no-store`, and the exact startup refusal
+   strings. The result is a deliberate mix, not upstream's text.
 8. `scripts/bazel_autofix_push_test.go` — `TestAutofixWorkflowDownloadStep` is
    relaxed fork-only (f227a4821). The GitHub `macos-latest` image 20261102
    (macOS 26.7.2) has an unzip that refuses to create the symlink entry;
@@ -682,17 +724,21 @@ Recurring conflicts, roughly in descending pain:
    the strict branch. Keep the relaxation until the fork's macOS runner image
    unzips symlinks again.
 
-Cherry-picks already present after the 2026-11-09 resync (#78), so the next
-resync treats them as landed: upstream #8222 (3a068dbef, ee3fc4e5d) and
-#8221 (bc07541c6, 318da2de0, which also re-added 7 fork naming-table rows to
-`engdocs/design/otel/otel-data-model.md`).
-
-Cherry-picked after that resync and since merged upstream, so the next
-resync also treats it as landed: #8349 (upstream 9d4ebf42f, fork e153be1cf
-via Voxist/beads#80), the `klauspost/compress` v1.20.2 bump. Its
-`default.nix` `vendorHash` differs from upstream's because the fork's
-`go.mod` has more direct dependencies; on a resync keep the hash Nix
-computes for the merged `go.mod`, not either side's.
+The 2026-12-02 resync (upstream c9d5848a9, topped up to b9fabb298 on
+2026-12-09; the top-up merged cleanly) reconciled the three cherry-picks
+that had landed upstream: #8222 (3a068dbef, fork ee3fc4e5d), #8221
+(bc07541c6, fork 318da2de0) and #8349 (9d4ebf42f, fork e153be1cf via
+Voxist/beads#80, the `klauspost/compress` v1.20.2 bump). Every hunk they
+touched takes upstream's later text, with one exception: the 7 fork rows in
+`engdocs/design/otel/otel-data-model.md`'s metric naming table
+(`bd.db.serialization_errors`, `bd.write_retries_total`,
+`bd.db.conn_acquire_ms` and the four `bd.db.pool_*`). Upstream emits those
+metrics but its table does not list them, so the rows stay. `default.nix`'s
+`vendorHash` differs from upstream's because the fork's `go.mod` has more
+direct dependencies; on a resync keep the hash computed for the merged
+`go.mod`, not either side's. At this resync the merged module set equals fork
+main's (upstream's only `go.mod` change was `toolchain go1.27.4`), so the hash
+did not change.
 
 Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cherry-pick -x`, test-only), which fixes the second-boundary race in

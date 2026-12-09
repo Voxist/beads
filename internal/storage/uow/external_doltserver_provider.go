@@ -65,20 +65,26 @@ func NewExternalDoltServerUOWProvider(
 	}
 
 	resolved := applyProviderOptions(opts)
-	ep, err := proxy.GetCreateDatabaseProxyServerEndpoint(absServerRootDir, proxy.OpenOpts{
-		Backend:       proxy.BackendExternal,
-		LogFilePath:   serverLogFilePath,
-		RotateLogFile: resolved.rotateServerLog,
-		External:      external,
-		IdleTimeout:   idleTimeout,
-		Port:          proxyPort,
-		Debug:         proxy.DebugFromEnv(false),
+	// The upstream is external, but the proxy in front of it is local and
+	// retires on idle exactly like a managed one, so new connections
+	// rediscover it too. Only its address is refreshed: the upstream, its TLS
+	// config and the credentials stay the ones this provider opened with.
+	discover := workspaceProxyDiscovery(absServerRootDir, proxy.OpenOpts{
+		Backend:           proxy.BackendExternal,
+		LogFilePath:       serverLogFilePath,
+		RotateLogFile:     resolved.rotateServerLog,
+		External:          external,
+		IdleTimeout:       idleTimeout,
+		Port:              proxyPort,
+		ResolveExecutable: resolved.proxyExecutable,
+		Debug:             proxy.DebugFromEnv(false),
 	})
+	ep, err := discover()
 	if err != nil {
 		return nil, fmt.Errorf("uow: get proxy endpoint: %w", err)
 	}
 
-	return openAndInitSchema(ctx, proxy.DataNetwork, ep, externalBackendAddress(external), database, rootUser, rootPassword, tlsConfigName, teamServer, expectedProjectID, resolved)
+	return openAndInitSchema(ctx, proxy.DataNetwork, ep, externalBackendAddress(external), database, rootUser, rootPassword, tlsConfigName, teamServer, expectedProjectID, resolved, newProxyEndpointResolver(discover))
 }
 
 // externalBackendAddress names the external server behind the proxy: its
