@@ -724,7 +724,8 @@ Recurring conflicts, roughly in descending pain:
    the strict branch. Keep the relaxation until the fork's macOS runner image
    unzips symlinks again.
 
-The 2026-12-02 resync (upstream c9d5848a9) reconciled the three cherry-picks
+The 2026-12-02 resync (upstream c9d5848a9, topped up to b9fabb298 on
+2026-12-09; the top-up merged cleanly) reconciled the three cherry-picks
 that had landed upstream: #8222 (3a068dbef, fork ee3fc4e5d), #8221
 (bc07541c6, fork 318da2de0) and #8349 (9d4ebf42f, fork e153be1cf via
 Voxist/beads#80, the `klauspost/compress` v1.20.2 bump). Every hunk they
