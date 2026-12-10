@@ -283,6 +283,7 @@ Not refused — simply never proposed. These are the real upstreaming backlog.
 | Area | Where |
 | --- | --- |
 | `GC_AGENT` actor resolution for `--claim` idempotency | `cmd/bd/` |
+| Ids-first hydration of filtered counts searches (Voxist/beads#81, vp-6y90n, shipped in 1.96.2): select the matching ids, then hydrate up to `sqlbuild.SearchByIDsMaxRows` (100) of them through the by-IDs form; a larger match runs the old single statement | `internal/storage/sqlbuild/counts.go`, `internal/storage/issueops/search_counts.go`, `internal/storage/issueops/ready_work_counts.go`, `internal/storage/domain/db/issue_search_counts.go` |
 
 **vp-on8s (heartbeat/lease no-op auto-commit skip) was DROPPED on 2026-09-03**,
 not upstreamed. Upstream solved the same incident at the schema level and
@@ -746,6 +747,14 @@ Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cmd/bd/compact_embedded_test.go`. When #8232 lands upstream, take upstream's
 version of that file and drop ours.
 
+Also carried, and NOT merged upstream yet: #8317 (5193ddb62, `cherry-pick
+-x`, test-only, carried for the 1.96.2 release PR #85), which lets
+`TestEmbeddedBackupConcurrent` in `cmd/bd/backup_embedded_test.go` accept the
+backup lock's `errBackupBusy` refusal ("another backup is running for this
+workspace", issue #7271) beside the store's single-writer error. It failed 2
+of 3 runs of the fork's embedded cmd-b lane on #85. When #8317 lands
+upstream, take upstream's version of that file and drop ours.
+
 Verify a resync's embedded zones with `BEADS_TEST_EMBEDDED_DOLT=1` and `-v`.
 Without that variable every `TestEmbedded*` test SKIPs, and `go test` still
 prints `ok`.
@@ -952,8 +961,31 @@ upstream path yet"). It has no schema change, so a host already on 1.96.0
 takes it as a binary swap, and copying 1.96.0 back is a valid rollback. A
 host on 1.95.0
 still goes through everything below: the 0072 -> 0074 migration, the deploy
-order, and the 1.96.0 rollbacks. Ship 1.96.1, not 1.96.0, to a host that
-has not migrated yet.
+order, and the 1.96.0 rollbacks. Ship the newest 1.96.x to a host that has
+not migrated yet.
+
+1.96.2 (tag `v1.96.2` once cut) is 1.96.1 plus Voxist/beads#81 and the
+2026-12-09 upstream resync Voxist/beads#84 (merge `f796427fd`, upstream main
+at `b9fabb298`: 166 upstream commits, including the upstream 1.3.4 release
+forward-port, #8128). #81 makes a filtered counts search select the matching
+ids first and hydrate them by id, so the label, dependency and comment
+aggregates stop scanning whole tables. Such lookups were about a quarter of
+the live Dolt server's query time (vp-ikt9j); #81 cuts a one-row session
+lookup from about 129 ms to about 70 ms of Dolt CPU, and a match of more
+than 100 rows pays one extra id-only statement before the old one. The resync adds no migration:
+main stays at 0074 and the ignored plane at 0031. Upstream behavior
+changes an agent can notice are listed in the 1.96.2 `info.go` entry
+(`bd update --claim` refuses an issue with an open local blocker, which
+gc's claim path also meets; on macOS the user config dir is `~/.config`, no
+longer `~/Library/Application Support`; `bd init`, also with `--server`,
+refuses to adopt an origin's Dolt history without `--yes` or `--no-adopt`;
+a worktree `.beads/` holding a database but no `metadata.json` now uses the
+main checkout's workspace). A host on 1.96.1 (or 1.96.0) takes 1.96.2 as a
+binary swap, and copying its previous binary back is a valid rollback for
+the binary; rows a worktree wrote through the main workspace after #8478
+stay there. A host still on 1.95.0 goes straight to 1.96.2, through
+everything below: the 0072 -> 0074 migration, the deploy order, and the
+1.96.0 rollbacks.
 
 Deploy it in the same order as the 1.95.0 window (gascity ga-s69mk.18):
 
