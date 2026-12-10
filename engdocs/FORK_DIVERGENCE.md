@@ -747,6 +747,14 @@ Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cmd/bd/compact_embedded_test.go`. When #8232 lands upstream, take upstream's
 version of that file and drop ours.
 
+Also carried, and NOT merged upstream yet: #8317 (5193ddb62, `cherry-pick
+-x`, test-only, carried for the 1.96.2 release PR #85), which lets
+`TestEmbeddedBackupConcurrent` in `cmd/bd/backup_embedded_test.go` accept the
+backup lock's `errBackupBusy` refusal ("another backup is running for this
+workspace", issue #7271) beside the store's single-writer error. It failed 2
+of 3 runs of the fork's embedded cmd-b lane on #85. When #8317 lands
+upstream, take upstream's version of that file and drop ours.
+
 Verify a resync's embedded zones with `BEADS_TEST_EMBEDDED_DOLT=1` and `-v`.
 Without that variable every `TestEmbedded*` test SKIPs, and `go test` still
 prints `ok`.
