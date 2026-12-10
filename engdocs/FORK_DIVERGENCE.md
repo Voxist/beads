@@ -283,6 +283,7 @@ Not refused — simply never proposed. These are the real upstreaming backlog.
 | Area | Where |
 | --- | --- |
 | `GC_AGENT` actor resolution for `--claim` idempotency | `cmd/bd/` |
+| Ids-first hydration of filtered counts searches (Voxist/beads#81, vp-6y90n, shipped in 1.96.2): select the matching ids, then hydrate up to `sqlbuild.SearchByIDsMaxRows` (100) of them through the by-IDs form; a larger match runs the old single statement | `internal/storage/sqlbuild/counts.go`, `internal/storage/issueops/search_counts.go`, `internal/storage/issueops/ready_work_counts.go`, `internal/storage/domain/db/issue_search_counts.go` |
 
 **vp-on8s (heartbeat/lease no-op auto-commit skip) was DROPPED on 2026-09-03**,
 not upstreamed. Upstream solved the same incident at the schema level and
@@ -954,6 +955,23 @@ host on 1.95.0
 still goes through everything below: the 0072 -> 0074 migration, the deploy
 order, and the 1.96.0 rollbacks. Ship 1.96.1, not 1.96.0, to a host that
 has not migrated yet.
+
+1.96.2 (tag `v1.96.2` once cut) is 1.96.1 plus Voxist/beads#81 and the
+2026-12-09 upstream resync Voxist/beads#84 (merge `f796427fd`, upstream main
+at `b9fabb298`: 166 upstream commits, including the upstream 1.3.4 release
+forward-port, #8128). #81 makes a filtered counts search select the matching
+ids first and hydrate them by id, so the label, dependency and comment
+aggregates stop scanning whole tables; those lookups were about a quarter of
+the live Dolt server's query time (vp-ikt9j). The resync adds no migration:
+main stays at 0074 and the ignored plane at 0031. Upstream behavior
+changes an agent can notice are listed in the 1.96.2 `info.go` entry
+(`bd update --claim` refuses an issue with an open local blocker; on macOS
+the user config dir is `~/.config`, no longer
+`~/Library/Application Support`). A host on 1.96.1 (or 1.96.0) takes 1.96.2
+as a binary swap, and copying its previous binary back is a valid
+rollback. A host still
+on 1.95.0 goes straight to 1.96.2, through everything below: the
+0072 -> 0074 migration, the deploy order, and the 1.96.0 rollbacks.
 
 Deploy it in the same order as the 1.95.0 window (gascity ga-s69mk.18):
 

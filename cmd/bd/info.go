@@ -231,6 +231,18 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.96.2",
+		Date:    "2026-12-10",
+		Changes: []string{
+			"FORK RELEASE: Voxist/beads 1.96.1 plus Voxist/beads#81 (ids-first hydration of filtered lookups) and the 2026-12-09 upstream resync Voxist/beads#84 (upstream main at b9fabb298: 166 upstream commits, including the upstream 1.3.4 release forward-port).",
+			"PERF: a filtered counts search (bd list with --metadata-field or other filters, bd search --counts, SearchIssuesWithCounts) first selects the matching ids, then hydrates up to 100 of them by id, so the labels, dependency and comment aggregates no longer scan whole tables (#81). About a quarter of the live Dolt server's query time was such lookups. A match of more than 100 rows runs the old single statement.",
+			"UPGRADE: no schema change (still 0074, ignored 0031). From 1.96.1 this is a binary swap, and copying 1.96.1 back is a valid rollback. From 1.95.0 or earlier, the 1.96.0 entry below applies in full (the 0072 -> 0074 migration and its rollback).",
+			"CHANGE: bd update --claim refuses an issue that an open local blocker still gates, names the blocker and exits 1; --force overrides (#8360).",
+			"CHANGE: on macOS, bd's user config dir is $XDG_CONFIG_HOME or ~/.config; ~/Library/Application Support is no longer read (GH#8113). Move any bd config or PRIME.md kept there.",
+			"CHANGE: bd ready hides children of a parent deferred without a date (#8346); plain bd init refuses to adopt a git origin's Dolt history without consent (--yes) when it cannot prompt (#8353).",
+		},
+	},
+	{
 		Version: "1.96.1",
 		Date:    "2026-11-17",
 		Changes: []string{
