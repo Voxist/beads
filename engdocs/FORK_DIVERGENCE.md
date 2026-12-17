@@ -123,7 +123,8 @@ seam, when a 201-id probe holds every match). Upstream's review measured
 ids-first on wide reads at 3 to 9 times slower than the predicate form, so
 wide reads keep the single statement. The probe exists only on the
 store-backed seam, so on a proxied-server workspace an unbounded filtered
-read no longer goes ids-first at all, whatever it matches. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
+read of one plane (the default `bd list`) no longer goes ids-first, whatever
+it matches; a read that merges issues and wisps still does. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
 and the fork's parity cases went with the fork code; upstream's
 `searchcountsequiv` suite and its oracle tests replace them.
 
@@ -781,7 +782,7 @@ upstream's `golang.org/x` bumps (`net` v0.64.0 with the Go 1.27.5 toolchain,
 gastownhall/beads#8773) and keeps the fork's direct `golang.org/x/time` and
 lumberjack requirements. `internal/storage/dbproxy/proxy/server.go` keeps both
 sides: the fork's rate-limited disconnect logging (census F3) and upstream's
-idle-activity clock. The nine files the vp-6y90n commits touched (three of
+idle-activity clock. The nine Go files the vp-6y90n commits touched (three of
 them conflicted) take upstream's version (see "Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
 for the merged `go.mod` with the local NAR method in chore 2 below, after it
 reproduced both sides' committed hashes. The storage shard manifest takes
@@ -1109,7 +1110,9 @@ the main plane to 0075 and the ignored plane to 0032
 (`repair_is_blocked_after_0059` on both, gastownhall/beads#8169), so it is
 NOT a binary swap. Both files are markers (`SELECT 1`): the Go hooks in
 `internal/storage/schema/is_blocked_repair.go` recompute `is_blocked` on every
-issue and wisp and commit the result. No table or column changes.
+issue and wisp, and commit the issue side (wisps are clone-local). No table
+or column changes. The repair writes no mutation-journal rows, so a consumer
+that follows only the journal must re-read readiness afterwards.
 
 Before a window:
 
@@ -1118,25 +1121,39 @@ Before a window:
    (`gc-main-20261214-4f5cec45c`) links Voxist/beads `b0548453ae8d`, whose
    latest main migration is 0074, so from the code it refuses a database at
    0075. Bump gascity's beads `replace` to a commit that carries 0075 and
-   deploy that gc before any database migrates. Confirm on a copy.
+   deploy that gc before any database migrates. Confirm on a copy. Until the
+   databases migrate, the new gc finds them behind its library and falls back
+   to running `bd` per call. Check first that `beads.allow_schema_behind_migrate`
+   is off: with it on, that gc migrates a database when it opens it.
 2. **Do not migrate with `bd-upgrade` as it stood on 2026-12-17**
    (`voxist-platform/bin/bd-upgrade` at `8e9e8ca32`). It force-kills every
-   process named `bd`, whoever owns it. Its rollback cannot work: it skips the
-   database that failed partway, runs `bd backup restore` without the
-   `--force` an existing database needs, and that backup omits the
-   dolt-ignored plane.
-3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+   process named `bd`, whichever session started it. Its rollback cannot work:
+   it skips the database that failed partway, restores with the old bd (which
+   refuses a 0075 database) and without the `--force` an existing database
+   needs, and that backup omits the dolt-ignored plane.
+3. **Commit pending changes.** The pass refuses a database with uncommitted
+   changes in `issues`, `dependencies` or `metadata`: run `bd dolt commit`
+   there first.
+4. **Rehearse on a filesystem copy** of the stores, with the restore timed.
 
 A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
-binary back is not a rollback. The two candidates, NOT rehearsed when this was
+binary back is not a rollback. (`BD_IGNORE_SCHEMA_SKEW=1` turns bd's refusal
+into a warning, an untested stopgap; gc always unsets it.) The two candidates, NOT rehearsed when this was
 written:
 
-- **In place.** The step changes flags, not tables, and the corrected flags
-  are right for 1.96.2 too. Apply `0075_repair_is_blocked_after_0059.down.sql`,
-  then `DELETE FROM schema_migrations WHERE version = 75` and
-  `DELETE FROM ignored_schema_migrations WHERE version = 32`, and commit.
+- **In place**, only after the repair finished: the step changes flags, not
+  tables, and the corrected flags are right for 1.96.2 too. Stop every bd and
+  gc at 0075 first. Apply `0075_repair_is_blocked_after_0059.down.sql`, then
+  `DELETE FROM schema_migrations WHERE version = 75` and
+  `DELETE FROM ignored_schema_migrations WHERE version = 32`. Commit
+  `schema_migrations` and `metadata` only; the ignored cursor is clone-local.
 - **Full restore** of the fsck'd filesystem copy taken in the window. It
   carries both planes; a DOLT_BACKUP artifact does not.
+
+A host still on 1.95.0 goes 0072 -> 0075 with 1.96.3. Its in-place rollback is
+the 1.96.0 one above with 0075 added: apply the 0075 down file first, and
+delete versions 73, 74 and 75 from `schema_migrations`. With row 75 left
+behind, 1.95.0 still refuses the database.
 
 ## Local conventions
 
