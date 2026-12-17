@@ -121,7 +121,9 @@ filtered match of up to 100 ids by id, and upstream goes ids-first only for a
 page whose deepest row is within one 200-row batch (or, on the store-backed
 seam, when a 201-id probe holds every match). Upstream's review measured
 ids-first on wide reads at 3 to 9 times slower than the predicate form, so
-wide reads keep the single statement. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
+wide reads keep the single statement. The probe exists only on the
+store-backed seam, so on a proxied-server workspace an unbounded filtered
+read no longer goes ids-first at all, whatever it matches. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
 and the fork's parity cases went with the fork code; upstream's
 `searchcountsequiv` suite and its oracle tests replace them.
 
@@ -176,7 +178,7 @@ carry — each fixes an upstream bug the fork happened to hit.
 
 | PR | From fork | What |
 | --- | --- | --- |
-| [#6125](https://github.com/gastownhall/beads/pull/6125) | #35 | machine-local config keys routed to the `config.local.yaml` sidecar (#6124 was its closed first attempt). Open, in review round 3: CHANGES_REQUESTED on 2026-11-02, after the 2026-09-29 approvals and the 2026-10-14 change request. |
+| [#6125](https://github.com/gastownhall/beads/pull/6125) | #35 | machine-local config keys routed to the `config.local.yaml` sidecar (#6124 was its closed first attempt). Open: main merged in again at 9c3c9b13a, and approved there on 2026-12-10; not merged yet. |
 | [#6240](https://github.com/gastownhall/beads/pull/6240) | #32 | `--include-ephemeral` on `bd count` — the other half of the pair #6098 landed. Merged 2026-09-29. |
 | [#6251](https://github.com/gastownhall/beads/pull/6251) | #39 | `MIGRATION-FREEZE` findable in `.beads/` outside Gas Town. Closed 2026-09-18 as superseded by #6043, which keys the gate on the marker itself. |
 | [#7565](https://github.com/gastownhall/beads/pull/7565) | branch `fix/verify-project-identity-read-error-fc` on `mine` (no fork-side PR; filed 2026-10-15) | `verifyProjectIdentity` fails closed on a metadata READ error — the `err != nil || dbID == ""` conflation silently granted the connection in the restart window where the port frees and reads fail together. Empty `_project_id` still skips; the refusal fires on what survives `withReadTx`'s bounded retry. Approved 2026-11-01 after the 2026-10-15 change request, still open, and **superseded by #8088** (next row). Fork `main` still has the conflation. |
@@ -762,12 +764,13 @@ Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cmd/bd/compact_embedded_test.go`. When #8232 lands upstream, take upstream's
 version of that file and drop ours.
 
-Also carried, and NOT merged upstream yet: #8317 (5193ddb62, `cherry-pick
--x`, test-only, carried for the 1.96.2 release PR #85), which lets
+Also carried, and NOT merged upstream yet: #8317 (5193ddb62 -> 94c10b6b8,
+`cherry-pick -x`, test-only, carried for the 1.96.2 release PR
+Voxist/beads#85), which lets
 `TestEmbeddedBackupConcurrent` in `cmd/bd/backup_embedded_test.go` accept the
 backup lock's `errBackupBusy` refusal ("another backup is running for this
 workspace", issue #7271) beside the store's single-writer error. It failed 2
-of 3 runs of the fork's embedded cmd-b lane on #85. When #8317 lands
+of 3 runs of the fork's embedded cmd-b lane on Voxist/beads#85. When #8317 lands
 upstream, take upstream's version of that file and drop ours.
 
 The 2026-12-17 resync (upstream 4c21ddec8, 44 commits since b9fabb298)
@@ -778,8 +781,8 @@ upstream's `golang.org/x` bumps (`net` v0.64.0 with the Go 1.27.5 toolchain,
 gastownhall/beads#8773) and keeps the fork's direct `golang.org/x/time` and
 lumberjack requirements. `internal/storage/dbproxy/proxy/server.go` keeps both
 sides: the fork's rate-limited disconnect logging (census F3) and upstream's
-idle-activity clock. The four search-counts files take upstream's version (see
-"Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
+idle-activity clock. The nine files the vp-6y90n commits touched (three of
+them conflicted) take upstream's version (see "Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
 for the merged `go.mod` with the local NAR method in chore 2 below, after it
 reproduced both sides' committed hashes. The storage shard manifest takes
 upstream's file regenerated with `--write` so the fork-only
@@ -997,7 +1000,7 @@ still goes through everything below: the 0072 -> 0074 migration, the deploy
 order, and the 1.96.0 rollbacks. Ship the newest 1.96.x to a host that has
 not migrated yet.
 
-1.96.2 (tag `v1.96.2` once cut) is 1.96.1 plus Voxist/beads#81 and the
+1.96.2 (tag `v1.96.2`) is 1.96.1 plus Voxist/beads#81 and the
 2026-12-09 upstream resync Voxist/beads#84 (merge `f796427fd`, upstream main
 at `b9fabb298`: 166 upstream commits, including the upstream 1.3.4 release
 forward-port, #8128). #81 makes a filtered counts search select the matching
@@ -1005,8 +1008,8 @@ ids first and hydrate them by id, so the label, dependency and comment
 aggregates stop scanning whole tables. Such lookups were about a quarter of
 the live Dolt server's query time (vp-ikt9j); #81 cuts a one-row session
 lookup from about 129 ms to about 70 ms of Dolt CPU, and a match of more
-than 100 rows pays one extra id-only statement before the old one. The resync adds no migration:
-main stays at 0074 and the ignored plane at 0031. Upstream behavior
+than 100 rows pays one extra id-only statement before the old one. The
+resync adds no migration: main stays at 0074 and the ignored plane at 0031. Upstream behavior
 changes an agent can notice are listed in the 1.96.2 `info.go` entry
 (`bd update --claim` refuses an issue with an open local blocker, which
 gc's claim path also meets; on macOS the user config dir is `~/.config`, no
@@ -1097,6 +1100,43 @@ Two upstream 1.3.3 behavior changes arrive with this release:
   private source confirms it, and a later change to a pinned shared endpoint
   is refused the same way. gc passes `BEADS_DOLT_SERVER_HOST` in the process
   environment, so the fleet's endpoints count as private.
+
+### The release after the 2026-12-17 resync: schema 0074 -> 0075
+
+1.96.3 (tag `v1.96.3` once cut) is 1.96.2 plus the 2026-12-17 resync
+Voxist/beads#86 (merge `c66034a39`, upstream main at `4c21ddec8`). It moves
+the main plane to 0075 and the ignored plane to 0032
+(`repair_is_blocked_after_0059` on both, gastownhall/beads#8169), so it is
+NOT a binary swap. Both files are markers (`SELECT 1`): the Go hooks in
+`internal/storage/schema/is_blocked_repair.go` recompute `is_blocked` on every
+issue and wisp and commit the result. No table or column changes.
+
+Before a window:
+
+1. **gc first.** gc links a beads library, and its open runs
+   `schema.CheckForwardDrift`. The live gc of 2026-12-14
+   (`gc-main-20261214-4f5cec45c`) links Voxist/beads `b0548453ae8d`, whose
+   latest main migration is 0074, so from the code it refuses a database at
+   0075. Bump gascity's beads `replace` to a commit that carries 0075 and
+   deploy that gc before any database migrates. Confirm on a copy.
+2. **Do not migrate with `bd-upgrade` as it stood on 2026-12-17**
+   (`voxist-platform/bin/bd-upgrade` at `8e9e8ca32`). It force-kills every
+   process named `bd`, whoever owns it. Its rollback cannot work: it skips the
+   database that failed partway, runs `bd backup restore` without the
+   `--force` an existing database needs, and that backup omits the
+   dolt-ignored plane.
+3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+
+A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
+binary back is not a rollback. The two candidates, NOT rehearsed when this was
+written:
+
+- **In place.** The step changes flags, not tables, and the corrected flags
+  are right for 1.96.2 too. Apply `0075_repair_is_blocked_after_0059.down.sql`,
+  then `DELETE FROM schema_migrations WHERE version = 75` and
+  `DELETE FROM ignored_schema_migrations WHERE version = 32`, and commit.
+- **Full restore** of the fsck'd filesystem copy taken in the window. It
+  carries both planes; a DOLT_BACKUP artifact does not.
 
 ## Local conventions
 

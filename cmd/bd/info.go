@@ -231,6 +231,21 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.96.3",
+		Date:    "2026-12-17",
+		Changes: []string{
+			"FORK RELEASE: Voxist/beads 1.96.2 plus the 2026-12-17 upstream resync Voxist/beads#86 (upstream main at 4c21ddec8: 44 upstream commits).",
+			"UPGRADE: NOT a binary swap. Main migration 0075 and ignored 0032 recompute is_blocked on every issue and wisp, because migration 0059 left wrong flags on stores that crossed it on a Dolt older than 2.4.0 (#8169); afterwards bd ready may list beads it was hiding, or drop some. bd 1.96.2, and any program linked with a beads library at schema 0074 (gc), refuses a migrated database, so deploy such programs first and do not roll back by copying the old binary back. See engdocs/FORK_DIVERGENCE.md, 'The release after the 2026-12-17 resync'.",
+			"SECURITY: built with Go 1.27.5 and golang.org/x/net v0.64.0 (#8773), which fix six standard-library advisories that govulncheck's symbol scan reports as reachable from bd. The scan shows call-graph reachability, not a demonstrated exploit.",
+			"CHANGE: the fork's ids-first counts hydration from 1.96.2 is replaced by upstream's (#8535). A bd list page whose offset plus limit is under 200, and an unbounded read that matches 200 rows or fewer, select ids first; wider reads keep the single statement. On a proxied-server workspace an unbounded read always uses the single statement.",
+			"CHANGE: bd close refuses a non-assignee only while the bead is in_progress or hooked. A bead that merely has an assignee closes for anyone without --force (#8752).",
+			"CHANGE: bd cook and bd mol pour, wisp, bond and seed refuse a formula whose step sets on_complete, which bd never executed (#8485). To fan out per item, run bd mol bond once per item.",
+			"CHANGE: a date flag or date filter that starts with a dashed date but is not a supported form is now an error instead of a time today; YYYY-MM-DD HH:MM is accepted (#8180).",
+			"CHANGE: bd -C <linked worktree> uses the worktree's shared store, not a parent folder's .beads (#8258). --dry-run and --inspect previews no longer run auto-backup, auto-export or auto-push (#8561).",
+			"CHANGE: bd rename also rewrites the old ID in close_reason and in the renamed issue's own text, and lists the references it leaves (#8196). bd epic status lists epics with no linked children as 0/0 (#8536). A blank --label-pattern or an empty --label-regex is refused (#8198).",
+		},
+	},
+	{
 		Version: "1.96.2",
 		Date:    "2026-12-10",
 		Changes: []string{
