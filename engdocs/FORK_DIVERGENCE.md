@@ -1073,9 +1073,9 @@ are two rollbacks for this release:
   The database is then back at 72/28, and bd 1.95.0 reads and writes it.
   Events rows restored by ignored 0031 stay; they are harmless.
 - **Full restore**: the fsck'd filesystem snapshot taken in the window,
-  restored with the server stopped by the supervisor. DOLT_BACKUP artifacts
-  are not enough for this release: they omit the dolt-ignored plane, which
-  0029-0031 change.
+  restored with the server stopped by the supervisor. (This entry used to say
+  that DOLT_BACKUP artifacts omit the dolt-ignored plane. On Dolt 2.6.0 and
+  2.8.0 they carry it; see the 0075 entry below.)
 
 Two upstream 1.3.3 behavior changes arrive with this release:
 
@@ -1132,8 +1132,13 @@ Before a window:
    process named `bd`, whichever session started it. Its rollback cannot work:
    it skips the database that failed partway, restores with the old bd (which
    refuses a 0075 database) and without the `--force` an existing database
-   needs, and that backup omits the dolt-ignored plane.
+   needs. Voxist/voxist-platform#1204 replaces that path.
 3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+   Serve it with the live server's Dolt version. Done on 2026-12-17 for the
+   city's 11 databases (Dolt 2.6.0, bd 1.96.2 to 1.96.3, that PR's script):
+   about 0.6 s per database to migrate, under 40 s for the whole window (mostly
+   copying and `dolt fsck`), under 11 s to roll all 11 back. `gc` was a
+   stand-in, so item 1 is still to be confirmed.
 
 In the window, right before migrating and with writers stopped, commit pending
 changes: the pass refuses a database with uncommitted changes in `issues`,
@@ -1141,17 +1146,25 @@ changes: the pass refuses a database with uncommitted changes in `issues`,
 
 A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
 binary back is not a rollback. (`BD_IGNORE_SCHEMA_SKEW=1` turns bd's refusal
-into a warning, an untested stopgap; gc always unsets it.) The two
-candidates, NOT rehearsed when this was written:
+into a warning, an untested stopgap; gc always unsets it.) While a
+remote-backed database is still at 0074, bd 1.96.3 reads it but refuses to
+write. The two ways back:
 
-- **In place**, only after the repair finished: the step changes flags, not
+- **In place** (tried by hand on a copy of `vw`, Dolt 2.8.0, 0.07 s; 1.96.2
+  then read and wrote it), only after the repair finished: the step changes flags, not
   tables, and the corrected flags are right for 1.96.2 too. Stop every bd and
   gc at 0075 first. Apply `0075_repair_is_blocked_after_0059.down.sql`, then
   `DELETE FROM schema_migrations WHERE version = 75` and
   `DELETE FROM ignored_schema_migrations WHERE version = 32`. Commit
   `schema_migrations` and `metadata` only; the ignored cursor is clone-local.
-- **Full restore** of the fsck'd filesystem copy taken in the window. It
-  carries both planes; a DOLT_BACKUP artifact does not.
+- **Full restore** of the fsck'd filesystem copy taken in the window
+  (rehearsed on all 11 copies). No server restart is needed: `DROP DATABASE`,
+  swap the copy into `.dolt_dropped_databases/<db>`, `CALL dolt_undrop('<db>')`.
+  A DOLT_BACKUP restore also works: on Dolt 2.6.0 it brought all 11 back with
+  the same `dolt_hashof_db('WORKING')`, dolt-ignored tables included, in 16 s.
+
+Once a migrated database has been pushed, a full restore does not last: the
+next pull brings 0075 back. From then on use the in-place way and push it.
 
 A host still on 1.95.0 goes 0072 -> 0075 with 1.96.3. Its in-place rollback is
 the 1.96.0 one above with 0075 added: apply the 0075 down file first, and
