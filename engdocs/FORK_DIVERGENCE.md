@@ -1124,22 +1124,25 @@ Before a window:
    deploy that gc before any database migrates. Confirm on a copy. Until the
    databases migrate, the new gc finds them behind its library and falls back
    to running `bd` per call. Check first that `beads.allow_schema_behind_migrate`
-   is off: with it on, that gc migrates a database when it opens it.
+   is off and `GC_BEADS_ALLOW_SCHEMA_BEHIND_MIGRATE` is unset (process
+   environment and `workspace.env`): with either on, that gc migrates a
+   database when it opens it.
 2. **Do not migrate with `bd-upgrade` as it stood on 2026-12-17**
    (`voxist-platform/bin/bd-upgrade` at `8e9e8ca32`). It force-kills every
    process named `bd`, whichever session started it. Its rollback cannot work:
    it skips the database that failed partway, restores with the old bd (which
    refuses a 0075 database) and without the `--force` an existing database
    needs, and that backup omits the dolt-ignored plane.
-3. **Commit pending changes.** The pass refuses a database with uncommitted
-   changes in `issues`, `dependencies` or `metadata`: run `bd dolt commit`
-   there first.
-4. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+
+In the window, right before migrating and with writers stopped, commit pending
+changes: the pass refuses a database with uncommitted changes in `issues`,
+`dependencies` or `metadata` (`bd dolt commit`).
 
 A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
 binary back is not a rollback. (`BD_IGNORE_SCHEMA_SKEW=1` turns bd's refusal
-into a warning, an untested stopgap; gc always unsets it.) The two candidates, NOT rehearsed when this was
-written:
+into a warning, an untested stopgap; gc always unsets it.) The two
+candidates, NOT rehearsed when this was written:
 
 - **In place**, only after the repair finished: the step changes flags, not
   tables, and the corrected flags are right for 1.96.2 too. Stop every bd and

@@ -243,7 +243,7 @@ var versionChanges = []VersionChange{
 			"CHANGE: a date flag or date filter that starts with a dashed date but is not a supported form is now an error instead of a time today; YYYY-MM-DD HH:MM is accepted (#8180).",
 			"CHANGE: bd -C <linked worktree> uses the worktree's shared store, not a parent folder's .beads (#8258). --dry-run and --inspect previews no longer run auto-backup, auto-export or auto-push (#8561).",
 			"CHANGE: bd rename also rewrites the old ID in close_reason and in the renamed issue's own text, and lists the references it leaves (#8196). bd epic status lists epics with no linked children as 0/0 (#8536). A blank --label-pattern or an empty --label-regex is refused (#8198).",
-			"CHANGE: a git hook with a chained <hook>.old now blocks when that hook times out or exits 3, and still runs it when bd is not on PATH (#8168). Run bd hooks install to update installed hooks.",
+			"CHANGE: a git hook with a chained <hook>.old now fails when that hook exits 3, and still runs it when bd is not on PATH; pre-commit and pre-push also block when bd's hook run times out, because the chained result is then unknown (#8168). Run bd hooks install to update installed hooks.",
 		},
 	},
 	{
