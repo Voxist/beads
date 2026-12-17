@@ -121,7 +121,10 @@ filtered match of up to 100 ids by id, and upstream goes ids-first only for a
 page whose deepest row is within one 200-row batch (or, on the store-backed
 seam, when a 201-id probe holds every match). Upstream's review measured
 ids-first on wide reads at 3 to 9 times slower than the predicate form, so
-wide reads keep the single statement. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
+wide reads keep the single statement. The probe exists only on the
+store-backed seam, so on a proxied-server workspace an unbounded filtered
+read of one plane (the default `bd list`) no longer goes ids-first, whatever
+it matches; a read that merges issues and wisps still does. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
 and the fork's parity cases went with the fork code; upstream's
 `searchcountsequiv` suite and its oracle tests replace them.
 
@@ -176,7 +179,7 @@ carry — each fixes an upstream bug the fork happened to hit.
 
 | PR | From fork | What |
 | --- | --- | --- |
-| [#6125](https://github.com/gastownhall/beads/pull/6125) | #35 | machine-local config keys routed to the `config.local.yaml` sidecar (#6124 was its closed first attempt). Open, in review round 3: CHANGES_REQUESTED on 2026-11-02, after the 2026-09-29 approvals and the 2026-10-14 change request. |
+| [#6125](https://github.com/gastownhall/beads/pull/6125) | #35 | machine-local config keys routed to the `config.local.yaml` sidecar (#6124 was its closed first attempt). Open: main merged in again at 9c3c9b13a, and approved there on 2026-12-10; not merged yet. |
 | [#6240](https://github.com/gastownhall/beads/pull/6240) | #32 | `--include-ephemeral` on `bd count` — the other half of the pair #6098 landed. Merged 2026-09-29. |
 | [#6251](https://github.com/gastownhall/beads/pull/6251) | #39 | `MIGRATION-FREEZE` findable in `.beads/` outside Gas Town. Closed 2026-09-18 as superseded by #6043, which keys the gate on the marker itself. |
 | [#7565](https://github.com/gastownhall/beads/pull/7565) | branch `fix/verify-project-identity-read-error-fc` on `mine` (no fork-side PR; filed 2026-10-15) | `verifyProjectIdentity` fails closed on a metadata READ error — the `err != nil || dbID == ""` conflation silently granted the connection in the restart window where the port frees and reads fail together. Empty `_project_id` still skips; the refusal fires on what survives `withReadTx`'s bounded retry. Approved 2026-11-01 after the 2026-10-15 change request, still open, and **superseded by #8088** (next row). Fork `main` still has the conflation. |
@@ -762,12 +765,13 @@ Also carried, and NOT merged upstream yet: #8232 (61364d9e2 -> f56cb9456,
 `cmd/bd/compact_embedded_test.go`. When #8232 lands upstream, take upstream's
 version of that file and drop ours.
 
-Also carried, and NOT merged upstream yet: #8317 (5193ddb62, `cherry-pick
--x`, test-only, carried for the 1.96.2 release PR #85), which lets
+Also carried, and NOT merged upstream yet: #8317 (5193ddb62 -> 94c10b6b8,
+`cherry-pick -x`, test-only, carried for the 1.96.2 release PR
+Voxist/beads#85), which lets
 `TestEmbeddedBackupConcurrent` in `cmd/bd/backup_embedded_test.go` accept the
 backup lock's `errBackupBusy` refusal ("another backup is running for this
 workspace", issue #7271) beside the store's single-writer error. It failed 2
-of 3 runs of the fork's embedded cmd-b lane on #85. When #8317 lands
+of 3 runs of the fork's embedded cmd-b lane on Voxist/beads#85. When #8317 lands
 upstream, take upstream's version of that file and drop ours.
 
 The 2026-12-17 resync (upstream 4c21ddec8, 44 commits since b9fabb298)
@@ -778,8 +782,8 @@ upstream's `golang.org/x` bumps (`net` v0.64.0 with the Go 1.27.5 toolchain,
 gastownhall/beads#8773) and keeps the fork's direct `golang.org/x/time` and
 lumberjack requirements. `internal/storage/dbproxy/proxy/server.go` keeps both
 sides: the fork's rate-limited disconnect logging (census F3) and upstream's
-idle-activity clock. The four search-counts files take upstream's version (see
-"Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
+idle-activity clock. The nine Go files the vp-6y90n commits touched (three of
+them conflicted) take upstream's version (see "Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
 for the merged `go.mod` with the local NAR method in chore 2 below, after it
 reproduced both sides' committed hashes. The storage shard manifest takes
 upstream's file regenerated with `--write` so the fork-only
@@ -997,7 +1001,7 @@ still goes through everything below: the 0072 -> 0074 migration, the deploy
 order, and the 1.96.0 rollbacks. Ship the newest 1.96.x to a host that has
 not migrated yet.
 
-1.96.2 (tag `v1.96.2` once cut) is 1.96.1 plus Voxist/beads#81 and the
+1.96.2 (tag `v1.96.2`) is 1.96.1 plus Voxist/beads#81 and the
 2026-12-09 upstream resync Voxist/beads#84 (merge `f796427fd`, upstream main
 at `b9fabb298`: 166 upstream commits, including the upstream 1.3.4 release
 forward-port, #8128). #81 makes a filtered counts search select the matching
@@ -1005,8 +1009,8 @@ ids first and hydrate them by id, so the label, dependency and comment
 aggregates stop scanning whole tables. Such lookups were about a quarter of
 the live Dolt server's query time (vp-ikt9j); #81 cuts a one-row session
 lookup from about 129 ms to about 70 ms of Dolt CPU, and a match of more
-than 100 rows pays one extra id-only statement before the old one. The resync adds no migration:
-main stays at 0074 and the ignored plane at 0031. Upstream behavior
+than 100 rows pays one extra id-only statement before the old one. The
+resync adds no migration: main stays at 0074 and the ignored plane at 0031. Upstream behavior
 changes an agent can notice are listed in the 1.96.2 `info.go` entry
 (`bd update --claim` refuses an issue with an open local blocker, which
 gc's claim path also meets; on macOS the user config dir is `~/.config`, no
@@ -1069,9 +1073,9 @@ are two rollbacks for this release:
   The database is then back at 72/28, and bd 1.95.0 reads and writes it.
   Events rows restored by ignored 0031 stay; they are harmless.
 - **Full restore**: the fsck'd filesystem snapshot taken in the window,
-  restored with the server stopped by the supervisor. DOLT_BACKUP artifacts
-  are not enough for this release: they omit the dolt-ignored plane, which
-  0029-0031 change.
+  restored with the server stopped by the supervisor. (This entry used to say
+  that DOLT_BACKUP artifacts omit the dolt-ignored plane. On Dolt 2.6.0 and
+  2.8.0 they carry it; see the 0075 entry below.)
 
 Two upstream 1.3.3 behavior changes arrive with this release:
 
@@ -1097,6 +1101,80 @@ Two upstream 1.3.3 behavior changes arrive with this release:
   private source confirms it, and a later change to a pinned shared endpoint
   is refused the same way. gc passes `BEADS_DOLT_SERVER_HOST` in the process
   environment, so the fleet's endpoints count as private.
+
+### The release after the 2026-12-17 resync: schema 0074 -> 0075
+
+1.96.3 (tag `v1.96.3` once cut) is 1.96.2 plus the 2026-12-17 resync
+Voxist/beads#86 (merge `c66034a39`, upstream main at `4c21ddec8`). It moves
+the main plane to 0075 and the ignored plane to 0032
+(`repair_is_blocked_after_0059` on both, gastownhall/beads#8169), so it is
+NOT a binary swap. Both files are markers (`SELECT 1`): the Go hooks in
+`internal/storage/schema/is_blocked_repair.go` recompute `is_blocked` on every
+issue and wisp, and commit the issue side (wisps are clone-local). No table
+or column changes. The repair writes no mutation-journal rows, so a consumer
+that follows only the journal must re-read readiness afterwards.
+
+Before a window:
+
+1. **gc first.** gc links a beads library, and its open runs
+   `schema.CheckForwardDrift`. The live gc of 2026-12-14
+   (`gc-main-20261214-4f5cec45c`) links Voxist/beads `b0548453ae8d`, whose
+   latest main migration is 0074, so from the code it refuses a database at
+   0075. Bump gascity's beads `replace` to a commit that carries 0075 and
+   deploy that gc before any database migrates. Confirm on a copy. Until the
+   databases migrate, the new gc finds them behind its library and falls back
+   to running `bd` per call. Check first that `beads.allow_schema_behind_migrate`
+   is off and `GC_BEADS_ALLOW_SCHEMA_BEHIND_MIGRATE` is unset (process
+   environment and `workspace.env`): with either on, that gc migrates a
+   database when it opens it.
+2. **Do not migrate with `bd-upgrade` as it stood on 2026-12-17**
+   (`voxist-platform/bin/bd-upgrade` at `8e9e8ca32`). It force-kills every
+   process named `bd`, whichever session started it. Its rollback cannot work:
+   it skips the database that failed partway, restores with the old bd (which
+   refuses a 0075 database) and without the `--force` an existing database
+   needs. Voxist/voxist-platform#1204 replaces that path.
+3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
+   Serve it with the live server's Dolt version. Done on 2026-12-17 for the
+   city's 11 databases (Dolt 2.6.0, bd 1.96.2 to 1.96.3, that PR's script at
+   `64d7a2cf1`; upgrade and rollback once more at `e4e175c23`): about 0.6 s per
+   database to migrate, about 40 s with the city suspended (mostly copying and
+   `dolt fsck`; about 50 s if a migration fails and everything is put back),
+   under 11 s to roll all 11 back. `gc` was a
+   stand-in, so item 1 is still to be confirmed.
+
+In the window, right before migrating and with writers stopped, commit pending
+changes: the pass refuses a database with uncommitted changes in `issues`,
+`dependencies` or `metadata` (`bd dolt commit`).
+
+A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
+binary back is not a rollback. (`BD_IGNORE_SCHEMA_SKEW=1` turns bd's refusal
+into a warning, an untested stopgap; gc always unsets it.) While a
+database is still at 0074, bd 1.96.3 reads it but refuses to write until
+someone consents to the migration. The two ways back:
+
+- **In place** (tried by hand on a copy of `vw`, Dolt 2.8.0, 0.07 s; 1.96.2
+  then read and wrote it), only after the repair finished: the step changes flags, not
+  tables, and the corrected flags are right for 1.96.2 too. Stop every bd and
+  gc at 0075 first. Apply `0075_repair_is_blocked_after_0059.down.sql`, then
+  `DELETE FROM schema_migrations WHERE version = 75` and
+  `DELETE FROM ignored_schema_migrations WHERE version = 32`. Commit
+  `schema_migrations` and `metadata` only; the ignored cursor is clone-local.
+- **Full restore** of the fsck'd filesystem copy taken in the window
+  (rehearsed on all 11 copies). No server restart is needed: `DROP DATABASE`,
+  swap the copy into `.dolt_dropped_databases/<db>`, `CALL dolt_undrop('<db>')`.
+  A DOLT_BACKUP restore also works: on Dolt 2.6.0 it brought all 11 back with
+  the same `dolt_hashof_db('WORKING')`, dolt-ignored tables included, in 16 s.
+  They were restored beside the originals under new names; replacing a migrated
+  database this way was not tried.
+
+Once a migrated database has been pushed, a full restore does not last: the
+next pull brings 0075 back (not rehearsed; it follows from how a fast-forward
+pull works). From then on use the in-place way and push it.
+
+A host still on 1.95.0 goes 0072 -> 0075 with 1.96.3. Its in-place rollback is
+the 1.96.0 one above with 0075 added: apply the 0075 down file first, and
+delete versions 73, 74 and 75 from `schema_migrations`. With row 75 left
+behind, 1.95.0 still refuses the database.
 
 ## Local conventions
 
