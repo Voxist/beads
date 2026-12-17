@@ -1,6 +1,9 @@
 package sqlbuild
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ReadyWorkIssueColumns is IssueSelectColumns qualified with the "i." alias
 // used by the counts mega-query. The lease overlay columns keep their own
@@ -63,52 +66,6 @@ func (h CountsHydration) IssueColumns() string {
 	return ReadyWorkIssueColumns
 }
 
-// SearchIDsSQL renders phase one of a filtered counts search: the ids of the
-// main-table rows that whereSQL admits, in orderBySQL order, cut by limitSQL.
-// Phase two hydrates exactly those ids through the by-IDs form of
-// SearchCountsSQL, whose aggregate subqueries are all id-constrained — when
-// there are at most SearchByIDsMaxRows of them.
-//
-// It replaces running the predicate form with a filter, which narrows only the
-// driver: that form's labels, dep_count, rdep_count and comment_count
-// subqueries aggregate their whole side tables on every call, so a lookup that
-// matches one row (a session bead found by metadata.session_name) still paid
-// for every label, dependency and comment in the store (vp-6y90n).
-//
-// The clauses are rendered against the same "i" alias the predicate form's
-// derived driver uses, so whereSQL and orderBySQL bind identically in both,
-// and their placeholders keep the predicate form's order (WHERE, then ORDER
-// BY): a caller passes the args it would have passed to the predicate form.
-// ORDER BY and LIMIT may reference only main-table columns, which is all
-// OrderBy ever produces; the predicate form's LEFT JOINs preserve exactly one
-// row per main row (leases is keyed by issue_id), so ordering and cutting
-// before them selects the same rows.
-//
-// An empty limitSQL is replaced by LIMIT SearchByIDsMaxRows+1: phase one only
-// needs to learn whether the match fits the by-IDs hydration, and more than
-// SearchByIDsMaxRows ids are never hydrated by id (see there), so reading
-// further would ship ids the caller then discards.
-func SearchIDsSQL(tables FilterTables, whereSQL, orderBySQL, limitSQL string) string {
-	if limitSQL == "" {
-		limitSQL = fmt.Sprintf("LIMIT %d", SearchByIDsMaxRows+1)
-	}
-	return fmt.Sprintf("SELECT i.id FROM %s i %s %s %s", tables.Main, whereSQL, orderBySQL, limitSQL)
-}
-
-// SearchByIDsMaxRows is the largest match a filtered counts search hydrates by
-// id. Above it, the executor runs the single-statement predicate form instead,
-// with the caller's own ORDER BY and LIMIT.
-//
-// The by-IDs form costs per id (roughly 6 ms + 0.23 ms per id on a 6k-wisp,
-// 14k-label store), while the predicate form pays a fixed cost to aggregate
-// the whole side tables (roughly 60 ms on the same store) plus very little per
-// row. They cross at around 200-250 ids there; 100 keeps the by-IDs path on
-// the clearly cheaper side while covering the lookups that dominate (one
-// session bead, a handful of labeled beads, any page of 100 or fewer). A
-// broad match pays one extra id-only statement (about 17 ms for 6k rows) and
-// then exactly the old query.
-const SearchByIDsMaxRows = 100
-
 // SearchCountsSQL renders the counts mega-query: issue rows aliased "i" plus
 // labels JSON, dep/rdep/comment counts, parent ID, and dependency JSON, for one
 // table family. The scan side is issueops.ScanReadyWorkRowWithCounts, which
@@ -123,19 +80,17 @@ const SearchByIDsMaxRows = 100
 //     subquery BEFORE the aggregate LEFT JOINs (see below); orderBySQL and
 //     limitSQL stay at the outer level, after the joins. Each count subquery
 //     aggregates its whole side table. The caller supplies its own args; the
-//     returned args slice is nil. A filtered counts SEARCH renders it only
-//     when SearchIDsSQL found more than SearchByIDsMaxRows matches; a smaller
-//     match is hydrated through the by-IDs form, so its aggregates see only
-//     the matching rows (vp-6y90n). Unfiltered searches and unbounded ready
-//     work use it as before.
+//     returned args slice is nil.
 //
 //   - By-IDs form (ids non-empty): whereSQL/orderBySQL/limitSQL are ignored and
 //     the driver AND every count subquery are constrained to ids. This keeps
 //     each subquery from scanning its whole side table and, crucially, keeps
 //     the reverse-blocker rc self-join — whose COALESCE(...) key the pure-Go
 //     GMS analyzer cannot auto-index — from re-scanning its full materialization
-//     once per driver row. The returned args are the ids repeated once per
-//     injection point, in left-to-right placeholder order.
+//     once per driver row. rc matches the ids one target column at a time
+//     (reverseBlockersByIDs), so each branch is an indexed lookup rather than a
+//     scan of every blocks edge. The returned args are the ids repeated once
+//     per injection point, in left-to-right placeholder order.
 //
 // The by-IDs form is result-identical to the predicate form over the same set
 // of surviving rows: each per-issue count is a function of the whole dependency
@@ -186,27 +141,31 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 	// Per-subquery id constraints. Empty strings in the predicate form leave the
 	// projection unchanged; in the by-IDs form they push the page down so no
 	// subquery aggregates more than the page's worth of rows.
-	var labelWhere, depBlocksExtra, rcDepExtra, rcWispExtra, ccWhere, pcExtra, depWhere string
+	var labelWhere, depBlocksExtra, ccWhere, pcExtra, depWhere string
 	if byIDs {
 		labelWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
 		depBlocksExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
-		rcDepExtra = fmt.Sprintf(" AND %s IN (%s)", DepTargetExpr, inSQL)
-		rcWispExtra = fmt.Sprintf(" AND %s IN (%s)", DepTargetExpr, inSQL)
 		ccWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
 		pcExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
 		depWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
 	}
 
-	reverseBlockerSelect := fmt.Sprintf(`
-				SELECT %s AS dep_id
-				FROM dependencies WHERE type = 'blocks'%s
-	`, DepTargetExpr, rcDepExtra)
+	depTables := []string{"dependencies"}
 	if includeWispReverseDeps {
+		depTables = append(depTables, "wisp_dependencies")
+	}
+	reverseBlockerSelect := ""
+	for _, table := range depTables {
+		if reverseBlockerSelect != "" {
+			reverseBlockerSelect += "\n\t\t\t\tUNION ALL"
+		}
+		if byIDs {
+			reverseBlockerSelect += reverseBlockersByIDs(table, inSQL)
+			continue
+		}
 		reverseBlockerSelect += fmt.Sprintf(`
-				UNION ALL
 				SELECT %s AS dep_id
-				FROM wisp_dependencies WHERE type = 'blocks'%s
-		`, DepTargetExpr, rcWispExtra)
+				FROM %s WHERE type = 'blocks'`, DepTargetExpr, table)
 	}
 
 	labelsSelect := "l.labels_json AS labels_json"
@@ -316,17 +275,19 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 	}
 
 	// args follow the placeholder order in sqlText: labels join (unless
-	// skipped), dc, rc dependencies branch, rc wisp branch (if any), cc (all
-	// four unless the counts are skipped), pc, d, then the driver.
-	args := make([]any, 0, len(idArgs)*8)
+	// skipped), dc, the three rc dependencies branches, the three rc wisp
+	// branches (if any), cc (all of these unless the counts are skipped), pc,
+	// d, then the driver. Every point binds the same id list.
+	args := make([]any, 0, len(idArgs)*12)
 	if !hyd.SkipLabels {
 		args = append(args, idArgs...)
 	}
 	if !hyd.SkipCounts {
 		args = append(args, idArgs...) // dc
-		args = append(args, idArgs...) // rc dependencies
-		if includeWispReverseDeps {
-			args = append(args, idArgs...) // rc wisp_dependencies
+		for range depTables {
+			for range reverseBlockerTargets {
+				args = append(args, idArgs...) // rc, one per target-column branch
+			}
 		}
 		args = append(args, idArgs...) // cc
 	}
@@ -334,4 +295,45 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 	args = append(args, idArgs...) // d
 	args = append(args, idArgs...) // driver
 	return sqlText, args
+}
+
+// reverseBlockerTargets are DepTargetExpr's operands, in its COALESCE order.
+var reverseBlockerTargets = []string{"depends_on_issue_id", "depends_on_wisp_id", "depends_on_external"}
+
+// reverseBlockersByIDs renders the by-IDs form's reverse-blocker rows from one
+// dependency table: the blocks edges whose target is one of the page's ids,
+// each projected as that target (#7635).
+//
+// It is DepTargetExpr IN (ids), restated so an index can serve it. Nothing
+// indexes the COALESCE expression, so matching on it re-read every blocks edge
+// in the table once per batch — about 85% of a by-IDs statement's cost at 46k
+// wisps. Here each target column gets its own branch, `<col> IN (ids)`, which
+// an index on that column serves (its own, or (type, <col>)).
+//
+// A branch also requires every EARLIER column NULL, and that guard is what
+// keeps the rewrite equal to COALESCE for every row, not only the rows the
+// one-target CHECKs (ck_dep_one_target, ck_wisp_dep_one_target) admit. A row
+// with two targets is still reachable, by merging drifted schemas or by
+// hand-repair SQL, and the id backfill leaves such rows as they are for
+// `bd doctor` to surface (schema/dep_id_backfill.go, depRow.mergeable).
+// COALESCE files a row with two targets under the first non-NULL one only.
+// Unguarded branches would count it under both — once more for its first
+// target if the two are equal, and once for a second id COALESCE never names
+// if they differ, which COUNT(DISTINCT id) would not undo. With the guards, a
+// row matches only the branch of its first non-NULL column, exactly where
+// COALESCE puts it. The IS NULL tests ride as residual filters on the indexed
+// range.
+func reverseBlockersByIDs(table, inSQL string) string {
+	var sb strings.Builder
+	var nullBefore string
+	for i, col := range reverseBlockerTargets {
+		if i > 0 {
+			sb.WriteString("\n\t\t\t\tUNION ALL")
+		}
+		fmt.Fprintf(&sb, `
+				SELECT %s AS dep_id
+				FROM %s WHERE type = 'blocks' AND %s%s IN (%s)`, col, table, nullBefore, col, inSQL)
+		nullBefore += col + " IS NULL AND "
+	}
+	return sb.String()
 }

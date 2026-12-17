@@ -188,7 +188,7 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 //
 // The page IDs are chunked into sqlbuild.QueryBatchSize batches so a large page
 // stays within every backend's per-statement placeholder limit (the by-IDs form
-// binds the page up to eight times) without falling back to the quadratic query.
+// binds the page up to twelve times) without falling back to the quadratic query.
 //
 // For limit <= 0 (unbounded) there is no page to push down, so it runs the
 // predicate-form mega-query unchanged.
@@ -232,9 +232,9 @@ func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, limit
 		return nil, 0, nil
 	}
 
-	// Hydrate the counts for the resolved page, restoring the ready order the
-	// ID query already computed so the result stays identical to the unbounded
-	// mega-query's ORDER BY … LIMIT.
+	// Hydrate the counts for the resolved page in batches, back in the ready
+	// order the ID query computed, so the result stays identical to the
+	// unbounded mega-query's ORDER BY … LIMIT.
 	ordered, err := hydrateCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)
 	if err != nil {
 		return nil, 0, err

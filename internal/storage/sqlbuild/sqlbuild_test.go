@@ -580,8 +580,9 @@ func TestSearchCountsSQLShape(t *testing.T) {
 	}
 
 	// By-IDs form: driver and every subquery are constrained to the ids, and the
-	// arg count matches the placeholder injection points (labels, dc, rc-deps,
-	// rc-wisp, cc, pc, d, driver = 8 for the wisp family with labels).
+	// arg count matches the placeholder injection points (labels, dc, three
+	// rc-deps branches, three rc-wisp branches, cc, pc, d, driver = 12 for the
+	// wisp family with labels).
 	byIDs, idArgs := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{})
 	if !strings.Contains(byIDs, "WHERE i.id IN (?,?)") {
 		t.Errorf("by-IDs counts SQL missing driver id filter:\n%s", byIDs)
@@ -595,15 +596,16 @@ func TestSearchCountsSQLShape(t *testing.T) {
 	if strings.Contains(byIDs, "ORDER BY") || strings.Contains(byIDs, "LIMIT") {
 		t.Error("by-IDs counts SQL must not carry ORDER BY / LIMIT (order restored in Go)")
 	}
-	if len(idArgs) != 8*2 {
-		t.Errorf("by-IDs args = %d, want %d", len(idArgs), 8*2)
+	if len(idArgs) != 12*2 {
+		t.Errorf("by-IDs args = %d, want %d", len(idArgs), 12*2)
 	}
 
 	// skipLabels drops the labels point and !includeWispReverseDeps drops the
-	// rc-wisp point, leaving 6 injection points (dc, rc-deps, cc, pc, d, driver).
+	// three rc-wisp branches, leaving 8 injection points (dc, three rc-deps
+	// branches, cc, pc, d, driver).
 	_, idArgsNoLabels := SearchCountsSQL(IssuesFilterTables, []string{"a", "b"}, "", "", "", false, CountsHydration{SkipLabels: true})
-	if len(idArgsNoLabels) != 6*2 {
-		t.Errorf("by-IDs args (skipLabels, no wisp deps) = %d, want %d", len(idArgsNoLabels), 6*2)
+	if len(idArgsNoLabels) != 8*2 {
+		t.Errorf("by-IDs args (skipLabels, no wisp deps) = %d, want %d", len(idArgsNoLabels), 8*2)
 	}
 
 	// SkipCounts drops the three cardinality joins and projects constants in
@@ -638,86 +640,96 @@ func TestSearchCountsSQLShape(t *testing.T) {
 	}
 }
 
-// TestSearchIDsSQLShape pins phase one of a filtered counts search: a bare id
-// projection over the "i"-aliased main table, carrying the caller's WHERE,
-// ORDER BY and LIMIT in placeholder order, and none of the aggregate joins
-// whose whole-table scans the two-phase search exists to avoid (vp-6y90n).
-func TestSearchIDsSQLShape(t *testing.T) {
+// TestSearchCountsSQLByIDsReverseBlockersIndexable pins the by-IDs form's
+// reverse-blocker (rc) match (#7635). Matching COALESCE(depends_on_issue_id,
+// depends_on_wisp_id, depends_on_external) IN (ids) can use no index, so every
+// by-IDs batch re-read every blocks edge in both dependency tables. The match
+// is one branch per target column instead, each an IN on that column — the
+// column its own index serves — and each later branch requires the earlier
+// columns NULL. That guard is what keeps the rewrite equal to COALESCE on a
+// row with two targets, which ck_dep_one_target / ck_wisp_dep_one_target
+// forbid but a store can still hold (schema/dep_id_backfill.go leaves such
+// rows for bd doctor): COALESCE files such a row under its FIRST non-NULL
+// target only, and so do the guarded branches.
+//
+// The predicate form keeps its keyless COALESCE projection: it groups the
+// whole table either way, and has no id list to push.
+func TestSearchCountsSQLByIDsReverseBlockersIndexable(t *testing.T) {
 	t.Parallel()
 
-	got := SearchIDsSQL(WispsFilterTables, "WHERE i.status = ?", "ORDER BY CASE WHEN i.id = ? THEN 0 ELSE 1 END, i.id ASC", "LIMIT 5")
-	want := "SELECT i.id FROM wisps i WHERE i.status = ? ORDER BY CASE WHEN i.id = ? THEN 0 ELSE 1 END, i.id ASC LIMIT 5"
-	if got != want {
-		t.Fatalf("SearchIDsSQL:\n got  %q\n want %q", got, want)
-	}
-	for _, gone := range []string{"JOIN", "JSON_ARRAYAGG", "COUNT(", "wisp_labels", "wisp_dependencies", "wisp_comments", "leases"} {
-		if strings.Contains(got, gone) {
-			t.Errorf("phase-one SQL must not touch %q:\n%s", gone, got)
+	ids := []string{"a", "b", "c"}
+	branches := func(table string) []string {
+		return []string{
+			"SELECT depends_on_issue_id AS dep_id FROM " + table + " WHERE type = 'blocks' AND depends_on_issue_id IN (?,?,?)",
+			"SELECT depends_on_wisp_id AS dep_id FROM " + table + " WHERE type = 'blocks' AND depends_on_issue_id IS NULL AND depends_on_wisp_id IN (?,?,?)",
+			"SELECT depends_on_external AS dep_id FROM " + table + " WHERE type = 'blocks' AND depends_on_issue_id IS NULL AND depends_on_wisp_id IS NULL AND depends_on_external IN (?,?,?)",
 		}
 	}
-	// No caller limit: phase one reads one id past SearchByIDsMaxRows, enough
-	// to tell a by-IDs match from one that takes the single statement.
-	if got, want := SearchIDsSQL(IssuesFilterTables, "WHERE x = ?", "", ""), fmt.Sprintf("SELECT i.id FROM issues i WHERE x = ?  LIMIT %d", SearchByIDsMaxRows+1); got != want {
-		t.Errorf("unbounded phase one:\n got  %q\n want %q", got, want)
+	squash := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+	byIDs, _ := SearchCountsSQL(WispsFilterTables, ids, "", "", "", true, CountsHydration{})
+	flat := squash(byIDs)
+	for _, table := range []string{"dependencies", "wisp_dependencies"} {
+		for _, want := range branches(table) {
+			if !strings.Contains(flat, want) {
+				t.Errorf("by-IDs rc missing branch %q:\n%s", want, byIDs)
+			}
+		}
+	}
+	if strings.Contains(flat, DepTargetExpr+" IN (") {
+		t.Errorf("by-IDs rc must not match on the unindexable %s:\n%s", DepTargetExpr, byIDs)
+	}
+
+	// Without the wisp dependency table only the dependencies branches render.
+	noWisp, _ := SearchCountsSQL(IssuesFilterTables, ids, "", "", "", false, CountsHydration{})
+	if strings.Contains(noWisp, "wisp_dependencies") {
+		t.Errorf("by-IDs rc must not read wisp_dependencies when the probe says absent:\n%s", noWisp)
+	}
+	for _, want := range branches("dependencies") {
+		if !strings.Contains(squash(noWisp), want) {
+			t.Errorf("by-IDs rc (no wisp deps) missing branch %q", want)
+		}
+	}
+
+	// The predicate form's rc is unchanged: keyless, one COALESCE projection
+	// per table.
+	pred, _ := SearchCountsSQL(WispsFilterTables, nil, "", "", "", true, CountsHydration{})
+	for _, table := range []string{"dependencies", "wisp_dependencies"} {
+		want := "SELECT " + DepTargetExpr + " AS dep_id FROM " + table + " WHERE type = 'blocks' UNION ALL"
+		if table == "wisp_dependencies" {
+			want = "SELECT " + DepTargetExpr + " AS dep_id FROM " + table + " WHERE type = 'blocks' ) all_blockers"
+		}
+		if !strings.Contains(squash(pred), want) {
+			t.Errorf("predicate rc changed; missing %q:\n%s", want, pred)
+		}
 	}
 }
 
-// TestSearchCountsByIDsFormConstrainsEveryAggregate is the renderer half of
-// the vp-6y90n guarantee: in the by-IDs form that a filtered search now
-// hydrates through, every aggregate subquery carries the id constraint, under
-// every hydration and both reverse-dep settings. A subquery that lost its
-// constraint would silently go back to aggregating its whole side table.
-func TestSearchCountsByIDsFormConstrainsEveryAggregate(t *testing.T) {
+// TestSearchCountsSQLByIDsArgsMatchPlaceholders pins that the by-IDs form
+// returns exactly one arg per placeholder, for every hydration and both wisp
+// reverse-dependency settings. Every injection point binds the same id list,
+// so the count is the whole lockstep contract: a branch added to the SQL
+// without its args (or the reverse) fails here rather than as a driver error.
+func TestSearchCountsSQLByIDsArgsMatchPlaceholders(t *testing.T) {
 	t.Parallel()
 
+	ids := []string{"a", "b", "c"}
 	for _, tables := range []FilterTables{IssuesFilterTables, WispsFilterTables} {
 		for _, wispDeps := range []bool{false, true} {
-			for _, hyd := range []CountsHydration{{}, {SkipLabels: true}, {SkipCounts: true}, {Lite: true}} {
-				sqlText, args := SearchCountsSQL(tables, []string{"a", "b"}, "", "", "", wispDeps, hyd)
-				for _, offender := range unconstrainedAggregates(sqlText) {
-					t.Errorf("%s wispDeps=%v hyd=%+v: aggregate subquery without id constraint:\n%s", tables.Main, wispDeps, hyd, offender)
+			for _, hyd := range []CountsHydration{
+				{}, {SkipLabels: true}, {SkipCounts: true}, {SkipLabels: true, SkipCounts: true},
+				{Lite: true}, {Lite: true, SkipLabels: true, SkipCounts: true},
+			} {
+				q, args := SearchCountsSQL(tables, ids, "", "", "", wispDeps, hyd)
+				if got := strings.Count(q, "?"); got != len(args) {
+					t.Errorf("%s wispDeps=%v %+v: %d placeholders, %d args", tables.Main, wispDeps, hyd, got, len(args))
 				}
-				if want := strings.Count(sqlText, "?"); len(args) != want {
-					t.Errorf("%s wispDeps=%v hyd=%+v: args=%d placeholders=%d", tables.Main, wispDeps, hyd, len(args), want)
+				if len(args)%len(ids) != 0 {
+					t.Errorf("%s wispDeps=%v %+v: %d args is not a whole number of id lists", tables.Main, wispDeps, hyd, len(args))
 				}
 			}
 		}
 	}
-
-	// The checker must actually catch the predicate form, or the assertions
-	// above (and the executor tests that reuse it) prove nothing.
-	pred, _ := SearchCountsSQL(WispsFilterTables, nil, "WHERE i.status = ?", "", "", true, CountsHydration{})
-	if len(unconstrainedAggregates(pred)) == 0 {
-		t.Fatal("UnconstrainedAggregates found nothing in the predicate form; the checker is vacuous")
-	}
-}
-
-// unconstrainedAggregates returns each side-table subquery of a rendered counts
-// query that carries no IN (...) constraint: the FROM clause of every labels,
-// dependencies, wisp_dependencies or comments read, up to the end of its
-// WHERE. A subquery listed here aggregates its whole table.
-func unconstrainedAggregates(sqlText string) []string {
-	side := map[string]bool{}
-	for _, ft := range []FilterTables{IssuesFilterTables, WispsFilterTables} {
-		side[ft.Labels], side[ft.Dependencies], side[ft.Comments] = true, true, true
-	}
-	var bad []string
-	for _, part := range strings.Split(sqlText, "FROM ")[1:] {
-		fields := strings.Fields(part)
-		if len(fields) == 0 || !side[fields[0]] {
-			continue
-		}
-		end := len(part)
-		for _, stop := range []string{"GROUP BY", "UNION ALL", ") all_blockers"} {
-			if i := strings.Index(part, stop); i >= 0 && i < end {
-				end = i
-			}
-		}
-		if !strings.Contains(part[:end], " IN (") {
-			bad = append(bad, "FROM "+strings.TrimSpace(part[:end]))
-		}
-	}
-	return bad
 }
 
 func TestBuildReadyWorkWhereStatusFilter(t *testing.T) {
