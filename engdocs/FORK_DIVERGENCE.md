@@ -1135,9 +1135,11 @@ Before a window:
    needs. Voxist/voxist-platform#1204 replaces that path.
 3. **Rehearse on a filesystem copy** of the stores, with the restore timed.
    Serve it with the live server's Dolt version. Done on 2026-12-17 for the
-   city's 11 databases (Dolt 2.6.0, bd 1.96.2 to 1.96.3, that PR's script):
-   about 0.6 s per database to migrate, under 40 s for the whole window (mostly
-   copying and `dolt fsck`), under 11 s to roll all 11 back. `gc` was a
+   city's 11 databases (Dolt 2.6.0, bd 1.96.2 to 1.96.3, that PR's script at
+   `64d7a2cf1`; upgrade and rollback once more at `e4e175c23`): about 0.6 s per
+   database to migrate, about 40 s with the city suspended (mostly copying and
+   `dolt fsck`; about 50 s if a migration fails and everything is put back),
+   under 11 s to roll all 11 back. `gc` was a
    stand-in, so item 1 is still to be confirmed.
 
 In the window, right before migrating and with writers stopped, commit pending
@@ -1147,8 +1149,8 @@ changes: the pass refuses a database with uncommitted changes in `issues`,
 A database at 0075 is refused by bd 1.96.2 and earlier, so copying the old
 binary back is not a rollback. (`BD_IGNORE_SCHEMA_SKEW=1` turns bd's refusal
 into a warning, an untested stopgap; gc always unsets it.) While a
-remote-backed database is still at 0074, bd 1.96.3 reads it but refuses to
-write. The two ways back:
+database is still at 0074, bd 1.96.3 reads it but refuses to write until
+someone consents to the migration. The two ways back:
 
 - **In place** (tried by hand on a copy of `vw`, Dolt 2.8.0, 0.07 s; 1.96.2
   then read and wrote it), only after the repair finished: the step changes flags, not
@@ -1162,9 +1164,12 @@ write. The two ways back:
   swap the copy into `.dolt_dropped_databases/<db>`, `CALL dolt_undrop('<db>')`.
   A DOLT_BACKUP restore also works: on Dolt 2.6.0 it brought all 11 back with
   the same `dolt_hashof_db('WORKING')`, dolt-ignored tables included, in 16 s.
+  They were restored beside the originals under new names; replacing a migrated
+  database this way was not tried.
 
 Once a migrated database has been pushed, a full restore does not last: the
-next pull brings 0075 back. From then on use the in-place way and push it.
+next pull brings 0075 back (not rehearsed; it follows from how a fast-forward
+pull works). From then on use the in-place way and push it.
 
 A host still on 1.95.0 goes 0072 -> 0075 with 1.96.3. Its in-place rollback is
 the 1.96.0 one above with 0075 added: apply the 0075 down file first, and
