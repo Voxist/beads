@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
@@ -103,15 +104,12 @@ func hydrationFor(filter types.IssueFilter) sqlbuild.CountsHydration {
 	return sqlbuild.CountsHydration{SkipLabels: filter.SkipLabels, SkipCounts: filter.SkipCounts, Lite: filter.Lite}
 }
 
+// countsIDsFirstMaxBound is the largest pushed bound a counts search answers
+// ids-first — one by-IDs batch per table family; a larger bound keeps the
+// predicate form. See runFilterSearchQueryInTx for why there is a ceiling.
+const countsIDsFirstMaxBound = sqlbuild.QueryBatchSize
+
 func runFilterSearchQueryInTx(ctx context.Context, tx *sql.Tx, query string, filter types.IssueFilter, tables FilterTables, includeWispReverseDeps bool) ([]*types.IssueWithCounts, error) {
-	whereClauses, args, err := BuildIssueFilterClauses(query, filter, tables)
-	if err != nil {
-		return nil, err
-	}
-	whereSQL := ""
-	if len(whereClauses) > 0 {
-		whereSQL = "WHERE " + joinAnd(whereClauses)
-	}
 	// A PAGE BOUND IS ONLY EVER PUSHED UNDER AN ORDER THE QUERY CAN EXPRESS —
 	// the same rule searchTableInTxT applies on the plain seam. sqlbuild.OrderBy
 	// renders no ORDER BY for a Go-side sort key ("id"), and a LIMIT with no
@@ -125,19 +123,71 @@ func runFilterSearchQueryInTx(ctx context.Context, tx *sql.Tx, query string, fil
 	// used to hand it.
 	goSideSort := sqlbuild.IsGoSideSort(filter.SortBy)
 	eff := EffectiveSearchLimit(filter.Limit, filter.MaxRows)
+
+	// A PUSHED BOUND IS ANSWERED IDS-FIRST (#7635). The predicate form below
+	// filters only its driver: each aggregate LEFT JOIN groups its whole side
+	// table, and the LIMIT applies above all of them, so a 50-row page costs
+	// what every match does (~0.5 s at 46k wisps). Instead, select the page's
+	// ids with the same filter, ORDER BY and LIMIT — the plain seam's id scan,
+	// labels as JOINs — and hydrate only those ids through the by-IDs form.
+	// The rows are the predicate form's: the id order is total (it ends in id),
+	// so the scan picks the same top eff ids, and each by-IDs row is computed
+	// from the same edges (sqlbuild.SearchCountsSQL).
+	//
+	// Up to a ceiling, because the two forms scale differently. Ids-first
+	// costs about 0.2-0.4 ms per id it hydrates, on each leg, whatever the
+	// store's size; the predicate form costs about the same at any bound, and
+	// that cost grows with the side tables. So the crossover moves with the
+	// store: for a page the matches fill, it sat near 100 ids on a 1k-issue
+	// store, near 200 at 5k, and past 1,500 at 46k wisps (dolt 2.2.0, with
+	// and without table statistics). A 51-row page won or tied at every size
+	// measured. The ceiling is one batch per leg, which keeps the first three
+	// pages of a default listing (offset + 50 + the probe row) ids-first; the
+	// price is that a full 101-200-row page on a store under ~2k rows pays up
+	// to ~50 ms more than the predicate form would. An unbounded read, an
+	// explicit large --limit, or Limit 0 under a MaxRows breaker (which pushes
+	// MaxRows+1) runs the id scan as a probe capped one past the ceiling, and
+	// keeps the predicate form only when the probe fills it. A label filter
+	// the id scan's JOINs would read differently (labelJoinsMatchPredicate)
+	// always keeps the predicate form.
+	idsFirst := !goSideSort && labelJoinsMatchPredicate(filter)
+	if idsFirst && eff > 0 && eff <= countsIDsFirstMaxBound {
+		ids, err := searchTableInTxT(ctx, tx, query, filter, tables, idProjection)
+		if err != nil {
+			return nil, err
+		}
+		return hydrateIDsFirstPageInTx(ctx, tx, tables, ids, includeWispReverseDeps, hydrationFor(filter))
+	}
+
+	// An unbounded or above-ceiling read probes for at most one batch of ids
+	// past the ceiling; a probe that comes back within it holds every match.
+	if idsFirst {
+		probe := filter
+		probe.Limit = countsIDsFirstMaxBound + 1
+		probe.MaxRows = 0
+		ids, err := searchTableInTxT(ctx, tx, query, probe, tables, idProjection)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) <= countsIDsFirstMaxBound {
+			return hydrateIDsFirstPageInTx(ctx, tx, tables, ids, includeWispReverseDeps, hydrationFor(filter))
+		}
+	}
+
+	whereClauses, args, err := BuildIssueFilterClauses(query, filter, tables)
+	if err != nil {
+		return nil, err
+	}
+	whereSQL := ""
+	if len(whereClauses) > 0 {
+		whereSQL = "WHERE " + joinAnd(whereClauses)
+	}
 	limitSQL := ""
 	if eff > 0 && !goSideSort {
 		limitSQL = fmt.Sprintf("LIMIT %d", eff)
 	}
 	orderBy := sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, "i")
-	// A filtered search selects its ids first and hydrates only those; an
-	// unfiltered one has every row as a candidate, so the single-statement
-	// predicate form, which aggregates the whole side tables once, stays.
-	run := searchCountsByIDsInTx
-	if whereSQL == "" {
-		run = runSearchQueryInTx
-	}
-	out, err := run(ctx, tx, tables, whereSQL, orderBy, limitSQL, args, includeWispReverseDeps, hydrationFor(filter))
+	out, err := runSearchQueryInTx(ctx, tx, tables, whereSQL, orderBy, limitSQL, args, includeWispReverseDeps, hydrationFor(filter))
 	if err != nil {
 		return nil, err
 	}
@@ -154,33 +204,44 @@ func runSearchQueryInTx(ctx context.Context, tx DBTX, tables FilterTables, where
 	return scanCountsRowsInTx(ctx, tx, tables.Main, searchSQL, args, hyd)
 }
 
-// searchCountsByIDsInTx runs a filtered counts search over one table family in
-// two phases: sqlbuild.SearchIDsSQL selects the matching ids under the
-// caller's ORDER BY and LIMIT, then hydrateCountsByIDsInTx hydrates exactly
-// those ids through the by-IDs form, whose aggregate subqueries are all
-// id-constrained, and returns them in phase-one order. An empty match returns
-// without a second statement. Running the predicate form with the filter
-// aggregates every label, dependency and comment in the store per call, which
-// made a metadata.session_name lookup cost ~170 ms of server CPU on a
-// 6k-wisp store (vp-6y90n). A match of more than sqlbuild.SearchByIDsMaxRows
-// ids is cheaper as that single statement, so it runs exactly that, with the
-// caller's ORDER BY and LIMIT. whereSQL must be non-empty.
-func searchCountsByIDsInTx(ctx context.Context, tx DBTX, tables FilterTables, whereSQL, orderBySQL, limitSQL string, args []interface{}, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
-	ids, err := queryIDs(ctx, tx, sqlbuild.SearchIDsSQL(tables, whereSQL, orderBySQL, limitSQL), args...)
-	if err != nil {
-		return nil, fmt.Errorf("search count %s: %w", tables.Main, err)
-	}
-	if len(ids) > sqlbuild.SearchByIDsMaxRows {
-		return runSearchQueryInTx(ctx, tx, tables, whereSQL, orderBySQL, limitSQL, args, includeWispReverseDeps, hyd)
+// labelJoinsMatchPredicate reports whether the id scan's label JOINs select
+// the rows the predicate form's label clauses do. They differ on an empty
+// entry: sqlbuild.BuildLabelDrivenSearch drops empty strings from Labels and
+// LabelsAny before it joins, while BuildIssueFilterClauses binds every entry,
+// so the predicate form's `label = ?` bound to "" matches only a stored
+// empty label.
+// With one present, Labels {"hot", ""} would widen to every "hot" row and
+// LabelsAny {"cold", ""} would lose the rows labeled "". Such a filter keeps
+// the predicate form; the plain seam's own reading is left as it is.
+func labelJoinsMatchPredicate(filter types.IssueFilter) bool {
+	return !slices.Contains(filter.Labels, "") && !slices.Contains(filter.LabelsAny, "")
+}
+
+// hydrateIDsFirstPageInTx hydrates an id scan's page through the by-IDs form.
+//
+// AN EMPTY PAGE STILL RESOLVES EVERY TABLE THE PREDICATE FORM READ. The id
+// scan reads only the main table (and its labels), so on its own an empty
+// page would answer a missing leases or wisp_comments table — neither of them
+// optional (#5942) — with an empty success. One by-IDs statement over a
+// sentinel id reaches the same tables the predicate form joined, so their
+// errors still propagate; whatever it returns is discarded.
+func hydrateIDsFirstPageInTx(ctx context.Context, tx DBTX, tables FilterTables, ids []string, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
+	if len(ids) == 0 {
+		_, err := hydrateCountsByIDsInTx(ctx, tx, tables, []string{""}, includeWispReverseDeps, hyd)
+		return nil, err
 	}
 	return hydrateCountsByIDsInTx(ctx, tx, tables, ids, includeWispReverseDeps, hyd)
 }
 
 // hydrateCountsByIDsInTx hydrates the counts rows for ids through the by-IDs
-// form of the counts mega-query, chunking the IN-list, and returns them in the
-// order of ids. The ids must be distinct (an id query over one table yields
-// them so), so a per-chunk scan needs no cross-chunk dedup. An id whose row
-// is gone by the time it is hydrated is dropped. No ids means no statement.
+// form of the counts mega-query and returns them in ids' order. ids must be
+// distinct (an id scan's page); an id with no row is dropped.
+//
+// The ids are bound in sqlbuild.QueryBatchSize batches: the by-IDs form binds
+// the list once per injection point (up to twelve), and Dolt's cost per
+// IN-list placeholder is super-linear, so one statement over every id is far
+// slower than several over a batch each (#6444). Each id lands in exactly one
+// batch, so no row needs deduping across batches.
 func hydrateCountsByIDsInTx(ctx context.Context, tx DBTX, tables FilterTables, ids []string, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -194,9 +255,13 @@ func hydrateCountsByIDsInTx(ctx context.Context, tx DBTX, tables FilterTables, i
 			return nil, err
 		}
 		for _, r := range rows {
-			byID[r.Issue.ID] = r
+			if r != nil && r.Issue != nil {
+				byID[r.Issue.ID] = r
+			}
 		}
 	}
+
+	// Restore the order the id scan computed; the by-IDs form has none.
 	ordered := make([]*types.IssueWithCounts, 0, len(ids))
 	for _, id := range ids {
 		if r, ok := byID[id]; ok {

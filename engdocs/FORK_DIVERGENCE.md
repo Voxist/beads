@@ -109,6 +109,22 @@ preserved.
 > and teammates could not be inspected, so the name was left alone. Do not
 > reclaim it casually; if you ever want it, audit those first.
 
+### Superseded 2026-12-17 — ids-first counts hydration (vp-6y90n)
+
+The fork's ids-first hydration of filtered counts searches (Voxist/beads#81,
+vp-6y90n, shipped in 1.96.2: `d04f6ee37` and `578a3ece0`) was dropped at the
+2026-12-17 resync in favour of upstream gastownhall/beads#8535 (`5bf9bd7da`),
+which carries #7643 and #8233 and covers both seams (the store-backed reader
+and the proxied single-plane routes). Every file the fork commits touched
+takes upstream's version. The two differ on wide reads: the fork hydrated any
+filtered match of up to 100 ids by id, and upstream goes ids-first only for a
+page whose deepest row is within one 200-row batch (or, on the store-backed
+seam, when a 201-id probe holds every match). Upstream's review measured
+ids-first on wide reads at 3 to 9 times slower than the predicate form, so
+wide reads keep the single statement. `TestSearchIssuesWithCountsFilteredLookupEmbedded`
+and the fork's parity cases went with the fork code; upstream's
+`searchcountsequiv` suite and its oracle tests replace them.
+
 ### Landed 2026-09-03 — the personal-fork route worked
 
 `#6096`, `#6097` and `#6098` all merged upstream on **2026-09-03**, filed from
@@ -283,7 +299,6 @@ Not refused — simply never proposed. These are the real upstreaming backlog.
 | Area | Where |
 | --- | --- |
 | `GC_AGENT` actor resolution for `--claim` idempotency | `cmd/bd/` |
-| Ids-first hydration of filtered counts searches (Voxist/beads#81, vp-6y90n, shipped in 1.96.2): select the matching ids, then hydrate up to `sqlbuild.SearchByIDsMaxRows` (100) of them through the by-IDs form; a larger match runs the old single statement | `internal/storage/sqlbuild/counts.go`, `internal/storage/issueops/search_counts.go`, `internal/storage/issueops/ready_work_counts.go`, `internal/storage/domain/db/issue_search_counts.go` |
 
 **vp-on8s (heartbeat/lease no-op auto-commit skip) was DROPPED on 2026-09-03**,
 not upstreamed. Upstream solved the same incident at the schema level and
@@ -754,6 +769,24 @@ backup lock's `errBackupBusy` refusal ("another backup is running for this
 workspace", issue #7271) beside the store's single-writer error. It failed 2
 of 3 runs of the fork's embedded cmd-b lane on #85. When #8317 lands
 upstream, take upstream's version of that file and drop ours.
+
+The 2026-12-17 resync (upstream 4c21ddec8, 44 commits since b9fabb298)
+had 11 conflicted files. The five `.githooks/*` take upstream's new body
+(chaining to `<hook>.old` when bd is missing or times out) with the fork's
+`v1.96.2` marker; the fork changed nothing else in them. `go.mod` takes
+upstream's `golang.org/x` bumps (`net` v0.64.0 with the Go 1.27.5 toolchain,
+gastownhall/beads#8773) and keeps the fork's direct `golang.org/x/time` and
+lumberjack requirements. `internal/storage/dbproxy/proxy/server.go` keeps both
+sides: the fork's rate-limited disconnect logging (census F3) and upstream's
+idle-activity clock. The four search-counts files take upstream's version (see
+"Superseded 2026-12-17" above). `default.nix`'s `vendorHash` was recomputed
+for the merged `go.mod` with the local NAR method in chore 2 below, after it
+reproduced both sides' committed hashes. The storage shard manifest takes
+upstream's file regenerated with `--write` so the fork-only
+`TestEmbeddedMigrationFreezeGate` keeps a shard. Upstream's migrations 0075 and
+ignored-plane 0032 (both repair `is_blocked` after 0059,
+gastownhall/beads#8169) come in, so deploying this needs a schema window
+(main 74 -> 75, ignored 31 -> 32), not a binary swap.
 
 Verify a resync's embedded zones with `BEADS_TEST_EMBEDDED_DOLT=1` and `-v`.
 Without that variable every `TestEmbedded*` test SKIPs, and `go test` still
